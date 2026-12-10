@@ -55,3 +55,7 @@ Remote exposure increment: separate nginx proxy on 18082, only GET /v1/models an
 ## Railway remote connectivity probe
 
 Operator manually configured inference endpoint and credential in Railway. Verified service deployment SUCCESS and variable names (not values); set missing JARVIS_MODEL and opt-in JARVIS_INFERENCE_STARTUP_PROBE=1. Added bounded startup-only check using existing streaming provider, TLS verification, no redirects, fixed synthetic prompt, fixed outcome log and elapsed time, no secret/content logging. Health-only public route unchanged; no database/body/tool access. Startup check is disabled by default and does not gate service health. Disable after verification. Precompiled runtime restored and model loaded in 181 seconds, GPU used 21645 MiB. Remote probe result pending deployment.
+
+### Remote inference verification — passed
+
+Railway deployment d97fbf87-d41c-4c1c-99cf-9e81f1066238 at fddfce814444f7a925eb49bb37fb275764161138 reached SUCCESS. Runtime log: `jarvis_inference_startup_probe=passed elapsed_ms=2727`. This demonstrates authenticated HTTPS model discovery and streamed synthetic text inference through the existing harness provider using operator-configured credentials, with exact output validation. No credential values retrieved. Startup probe is still enabled; disable it after verification to avoid repeated synthetic inference on future deployments. Full interactive harness, remote tool/vision workload and stop/offline lifecycle remain outstanding; public entry point remains health-only.
