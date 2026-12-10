@@ -101,7 +101,7 @@ function adminMessage(message,failed=false){
 function adminControls(){
   for(const id of ['default-prompt','default-operations','default-context','default-output','profile-save','profile-reset'])
     el(id).disabled=adminBusy||!profileData;
-  for(const id of ['admin-refresh','db-refresh'])el(id).disabled=adminBusy;
+  for(const id of ['admin-refresh','db-refresh','db-table-kind'])el(id).disabled=adminBusy;
   const count=eventPage?.count||0, offset=eventPage?.offset||0;
   el('db-prev').disabled=adminBusy||!eventPage||offset===0;
   el('db-next').disabled=adminBusy||!eventPage||offset+pageSize>=count;
@@ -136,19 +136,26 @@ async function loadProfile(fill=true){
   adminControls();
 }
 async function loadEvents(offset=0){
-  let d=await api('/api/admin/events?limit='+pageSize+'&offset='+offset);
-  if(offset&&offset>=d.count)d=await api('/api/admin/events?limit='+pageSize+'&offset='+Math.max(0,Math.floor((d.count-1)/pageSize)*pageSize));
-  eventPage=d;
+  const kind=el('db-table-kind').value;
+  const base='/api/admin/'+kind;
+  let d=await api(base+'?limit='+pageSize+'&offset='+offset);
+  if(offset&&offset>=d.count)d=await api(base+'?limit='+pageSize+'&offset='+Math.max(0,Math.floor((d.count-1)/pageSize)*pageSize));
+  eventPage={...d,kind};
   el('db-meta').textContent=d.backend+' · '+d.table+' · '+d.count+' stored records';
   el('db-page').textContent=d.count?(d.offset+1)+'–'+Math.min(d.offset+d.limit,d.count)+' of '+d.count:'No stored events';
   el('db-select-page').checked=false;
+  const fields=kind==='memory'?['key','value','created_at','updated_at','revision','id']:['timestamp','operation','status','reason_code','fault','source','command_id'];
+  const labels=kind==='memory'?['Key','JSON value','Created (UTC)','Updated (UTC)','Revision','Record ID']:['Timestamp (UTC)','Operation','Status','Reason','Fault','Source','Command ID'];
+  const columns=el('db-columns');
+  while(columns.children.length>1)columns.lastChild.remove();
+  for(const label of labels)columns.append(node('th',label));
   const rows=el('db-rows');rows.replaceChildren();
   for(const item of d.items){
     const row=node('tr'), cell=node('td'), cb=node('input');
-    cb.type='checkbox';cb.value=item.command_id;cb.setAttribute('aria-label','Select event '+item.command_id);
+    cb.type='checkbox';cb.value=kind==='memory'?item.id:item.command_id;cb.setAttribute('aria-label','Select record '+cb.value);
     cb.onchange=()=>{el('db-select-page').checked=Array.from(rows.querySelectorAll('input')).every(x=>x.checked);adminControls();};
     cell.append(cb);row.append(cell);
-    for(const field of ['timestamp','operation','status','reason_code','fault','source','command_id'])row.append(node('td',String(item[field]??'')));
+    for(const field of fields){const cell=node('td',field==='value'?JSON.stringify(item[field],null,2):String(item[field]??''));if(field==='value')cell.className='memory-value';row.append(cell);}
     rows.append(row);
   }
   adminControls();
@@ -172,22 +179,23 @@ el('profile-save').onclick=()=>withAdmin(async()=>{
     system_prompt:el('default-prompt').value,operational_instructions:el('default-operations').value,context_window:Number(ctx.value),max_output_tokens:Number(out.value)});
   profileData.profile=result;await loadProfile();adminMessage('Saved deployed profile revision '+result.revision+'.');
 });
+el('db-table-kind').onchange=()=>withAdmin(async()=>{eventPage=null;el('db-rows').replaceChildren();await loadEvents(0);adminMessage('Records refreshed.');});
 el('db-refresh').onclick=()=>withAdmin(async()=>{await loadEvents(eventPage?.offset||0);adminMessage('Records refreshed.');});
 el('db-prev').onclick=()=>withAdmin(()=>loadEvents(Math.max(0,eventPage.offset-pageSize)));
 el('db-next').onclick=()=>withAdmin(()=>loadEvents(eventPage.offset+pageSize));
 el('db-select-page').onchange=()=>{for(const cb of el('db-rows').querySelectorAll('input'))cb.checked=el('db-select-page').checked;adminControls();};
 el('db-delete-selected').onclick=()=>withAdmin(async()=>{
   const ids=Array.from(el('db-rows').querySelectorAll('input:checked'),x=>x.value);
-  if(!ids.length||!window.confirm('Permanently delete '+ids.length+' selected diagnostic events?'))return;
-  const result=await api('/api/admin/events/delete','POST',{mode:'selected',ids,confirm:'DELETE SELECTED'});
-  await loadEvents(eventPage.offset);adminMessage('Deleted '+result.deleted+' events.');
+  if(!ids.length||!eventPage||!window.confirm('Permanently delete '+ids.length+' selected '+eventPage.kind+' records?'))return;
+  const result=await api('/api/admin/'+eventPage.kind+'/delete','POST',{mode:'selected',ids,confirm:'DELETE SELECTED',...(eventPage.kind==='memory'?{snapshot:eventPage.snapshot}:{})});
+  await loadEvents(eventPage.offset);adminMessage('Deleted '+result.deleted+' records.');
 });
 el('db-delete-all').onclick=()=>withAdmin(async()=>{
   if(!eventPage?.count)return;
-  const confirmation=window.prompt('Permanently delete all '+eventPage.count+' diagnostic event rows? Type DELETE ALL to confirm.');
+  const confirmation=window.prompt('Permanently delete all '+eventPage.count+' '+eventPage.kind+' records? Type DELETE ALL to confirm.');
   if(confirmation!=='DELETE ALL')return;
-  const result=await api('/api/admin/events/delete','POST',{mode:'all',snapshot:eventPage.snapshot,confirm:confirmation});
-  await loadEvents(0);adminMessage('Deleted '+result.deleted+' events.');
+  const result=await api('/api/admin/'+eventPage.kind+'/delete','POST',{mode:'all',snapshot:eventPage.snapshot,confirm:confirmation});
+  await loadEvents(0);adminMessage('Deleted '+result.deleted+' records.');
 });
 el('token').addEventListener('input',()=>{
   // A changed token invalidates previously loaded privileged data.

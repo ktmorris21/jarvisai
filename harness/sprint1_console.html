@@ -19,10 +19,10 @@
   </div>
   <div class="admin-card">
     <div class="heading"><div><h3>Database browser</h3><p class="muted" id="db-meta">Not loaded.</p></div><button id="db-refresh" type="button">Refresh records</button></div>
-    <p class="muted">Diagnostic events only. The configuration row is managed above. No arbitrary SQL or access to unrelated tables.</p>
-    <div class="db-scroll"><table class="db-table"><thead><tr><th><input id="db-select-page" type="checkbox" aria-label="Select all records on this page"></th><th>Timestamp (UTC)</th><th>Operation</th><th>Status</th><th>Reason</th><th>Fault</th><th>Source</th><th>Command ID</th></tr></thead><tbody id="db-rows"></tbody></table></div>
+    <p class="muted">Browse diagnostic events or Jarvis-managed memories. The configuration row is managed above. No arbitrary SQL or access to unrelated tables.</p>
+    <label for="db-table-kind">Table</label><select id="db-table-kind"><option value="events">Diagnostic events</option><option value="memory">Jarvis memory</option></select><div class="db-scroll"><table class="db-table"><thead><tr id="db-columns"><th><input id="db-select-page" type="checkbox" aria-label="Select all records on this page"></th><th>Timestamp (UTC)</th><th>Operation</th><th>Status</th><th>Reason</th><th>Fault</th><th>Source</th><th>Command ID</th></tr></thead><tbody id="db-rows"></tbody></table></div>
     <div class="actions db-pagination"><button id="db-prev" type="button" disabled>Previous</button><span id="db-page" class="muted">No records loaded</span><button id="db-next" type="button" disabled>Next</button></div>
-    <div class="actions db-destructive"><button id="db-delete-selected" type="button" disabled>Delete selected</button><button id="db-delete-all" type="button" class="danger" disabled>Delete all events</button></div>
-    <p class="muted">Deletion is permanent for these stored rows. It does not change the active simulated fixture or erase existing chat/inspector snapshots. A restart with an empty table may seed a new baseline event. Bulk deletion requires explicit confirmation and a current snapshot.</p>
+    <div class="actions db-destructive"><button id="db-delete-selected" type="button" disabled>Delete selected</button><button id="db-delete-all" type="button" class="danger" disabled>Delete all records</button></div>
+    <p class="muted">Deletion is permanent for the selected table. Memory deletion does not erase existing chat/inspector snapshots or prevent Jarvis from remembering information again. Event deletion does not change the active simulated fixture. A restart with an empty table may seed a new baseline event. Bulk deletion requires explicit confirmation and a current snapshot.</p>
   </div>
 </section></main></body></html>

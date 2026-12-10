@@ -15,6 +15,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Literal
 from .sprint1_provider import OpenAICompatibleProvider, ProviderError, MAX_TOOL_CALLS_PER_TURN
+from .sprint2_memory import MemoryStore, DeleteMemory, MAX_RECORDS
 from .sprint1_tools import REGISTRY, Simulator, execute_call, now
 from .sprint1_inspector import snapshot, statistics, evidence_summary
 from .sprint1_events import sqlite_store, postgres_store
@@ -37,7 +38,7 @@ class Turn(BaseModel):
     conversation_id: str | None = Field(default=None,pattern=r'^[a-f0-9]{32}$')
     history: list[PreviousTurn] = Field(default_factory=list,max_length=8)
     capture: bool = False
-    enabled_tools: list[str] = Field(default_factory=list,max_length=5)
+    enabled_tools: list[str] = Field(default_factory=list,max_length=len(REGISTRY))
     fault: Literal['none','timeout','unavailable','malformed'] | None = None
     session_instructions: str = Field(default='', max_length=8000)
     session_system_prompt: str | None = Field(default=None, max_length=12000)
@@ -77,7 +78,8 @@ def create_app(token=None, endpoint=None, model=None, transport=None, event_db=N
         store = postgres_store(database_url) if database_url else sqlite_store(event_db)
         try:
             app.state.admin = AdminStore(store, identity, operations)
-            app.state.simulator = Simulator(store=store)
+            app.state.memory = MemoryStore(store, (token,key))
+            app.state.simulator = Simulator(store=store, memory=app.state.memory)
             app.state.store_backend = store.backend
             async with httpx.AsyncClient(base_url=endpoint.rstrip('/')+'/',
                     headers={'Authorization':f'Bearer {key}'} if key else {},
@@ -188,6 +190,26 @@ def create_app(token=None, endpoint=None, model=None, transport=None, event_db=N
                 raise HTTPException(409, str(exc)) from None
             except Exception:
                 raise HTTPException(503, "Event deletion unavailable") from None
+
+    @app.get('/api/admin/memory', dependencies=[Depends(auth)])
+    async def admin_memory(offset: int = Query(0, ge=0, le=MAX_RECORDS),
+                           limit: int = Query(50, ge=1, le=50)):
+        try:
+            return {**app.state.memory.admin_page(offset,limit), "backend":app.state.store_backend}
+        except Exception:
+            raise HTTPException(503, "Memory database unavailable") from None
+
+    @app.post('/api/admin/memory/delete', dependencies=[Depends(auth)])
+    async def admin_delete_memory(request: DeleteMemory):
+        if gate.locked():
+            raise HTTPException(409, "Finish or stop the active chat first")
+        async with gate:
+            try:
+                return {"deleted":app.state.memory.admin_delete(request)}
+            except Conflict as exc:
+                raise HTTPException(409, str(exc)) from None
+            except Exception:
+                raise HTTPException(503, "Memory deletion unavailable") from None
 
     @app.get('/api/tools',dependencies=[Depends(auth)])
     def tools():
