@@ -7,6 +7,9 @@ from typing import Protocol, AsyncIterator
 import httpx
 
 
+MAX_TOOL_CALLS_PER_TURN = 12
+
+
 class ProviderError(Exception):
     pass
 
@@ -82,8 +85,12 @@ class OpenAICompatibleProvider:
                         yield {'type':'output_started'}
                     for part in delta.get('tool_calls') or []:
                         index = part.get('index')
-                        if type(index) is not int or not 0 <= index < 4 or part.get('type') not in (None,'function'):
-                            raise ProviderError('Invalid tool call index or type')
+                        if type(index) is not int or index < 0:
+                            raise ProviderError('Invalid tool call index')
+                        if index >= MAX_TOOL_CALLS_PER_TURN:
+                            raise ProviderError('Tool call index exceeds turn limit')
+                        if part.get('type') not in (None,'function'):
+                            raise ProviderError('Unsupported tool call type')
                         call = pending.setdefault(index, {'id':'','name':'','arguments':''})
                         if part.get('id'):
                             if call['id'] and call['id'] != part['id']:

@@ -14,7 +14,7 @@ from fastapi import FastAPI, HTTPException, Request, Depends
 from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Literal
-from .sprint1_provider import OpenAICompatibleProvider, ProviderError
+from .sprint1_provider import OpenAICompatibleProvider, ProviderError, MAX_TOOL_CALLS_PER_TURN
 from .sprint1_tools import REGISTRY, Simulator, execute_call, now
 from .sprint1_inspector import snapshot, statistics, evidence_summary
 from .sprint1_events import sqlite_store, postgres_store
@@ -260,7 +260,7 @@ def create_app(token=None, endpoint=None, model=None, transport=None, event_db=N
                                 t['state']='completed'
                                 yield event({'type':'done','answer':content,'conversation_id':conversation_id,'context_turns':retained_count,'history_retained':retained})
                                 return
-                            if index==5 or len(seen)+len(calls)>12 or any(c['id'] in seen or c['id'] in previous_ids for c in calls):
+                            if index==5 or len(seen)+len(calls)>MAX_TOOL_CALLS_PER_TURN or any(c['id'] in seen or c['id'] in previous_ids for c in calls):
                                 raise ProviderError('Tool execution bound or repeated call ID')
                             seen.update(c['id'] for c in calls)
                             assistant={'role':'assistant','content':content or None,'tool_calls':[{'id':c['id'],'type':'function','function':{'name':c['name'],'arguments':c['arguments']}} for c in calls]}
