@@ -139,7 +139,7 @@ class Bridge:
                             future.set_result(reply)
                 else:
                     raise ValueError("Unexpected frame")
-        except (WebSocketDisconnect, TimeoutError, ValueError, ValidationError, RuntimeError, OSError):
+        except (WebSocketDisconnect, TimeoutError, ValueError, ValidationError, RuntimeError, OSError, KeyError):
             if owned:
                 self.last_error = "CONNECTION_ENDED"
         finally:
