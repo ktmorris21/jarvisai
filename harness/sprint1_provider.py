@@ -31,6 +31,7 @@ class OpenAICompatibleProvider:
     async def stream_chat(self, payload):
         pending, finish = {}, None
         total_bytes = 0
+        output_started = False
         try:
             async with self.client.stream('POST', 'chat/completions', json=payload) as response:
                 yield {'type':'http_status','status':response.status_code}
@@ -76,6 +77,9 @@ class OpenAICompatibleProvider:
                         continue
                     choice = choices[0]
                     delta = choice.get('delta') or {}
+                    if not output_started and (delta.get('tool_calls') or delta.get('reasoning_content') or delta.get('reasoning') or delta.get('content')):
+                        output_started = True
+                        yield {'type':'output_started'}
                     for part in delta.get('tool_calls') or []:
                         index = part.get('index')
                         if type(index) is not int or not 0 <= index < 4 or part.get('type') not in (None,'function'):
