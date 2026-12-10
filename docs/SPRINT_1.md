@@ -1,6 +1,6 @@
 # Sprint 1 — Harness and inspector
 
-Status: in progress; live simulator investigation and inspector demonstrated; continuity increment implemented (2026-12-10).
+Status: core exit criteria demonstrated; closing database integration check pending (2026-12-10).
 
 ## Scope and provenance
 
@@ -177,3 +177,41 @@ Implemented changes:
 Rollback: stop the desktop Jarvis process and use the previous Sprint 1 commit
 6bf6ed4 if needed. Preserve the local simulator database; no migration of
 legacy Jarvis data or destructive action was performed.
+
+
+## Closeout — 2026-12-10
+
+Operator verified 14/14 local regression tests (including isolation), and live
+Qwen3.6/llama.cpp experiments: native tool evidence retained across turns,
+exact historical command ID recalled without fresh calls, healthy → timeout →
+healthy timeline reconstructed after operator fault changes, and historical
+events retrieved in a fresh conversation after restarting the harness. The
+model occasionally over-attributed recovery to automatic checks; actual cause
+was the operator clearing the fixture. Additional simulator scenarios deferred
+by operator; revisit on real hardware as needed.
+
+Railway: dedicated standalone PostgreSQL 18.7, database jarvisai, 5 GB volume,
+no public TCP proxy, engine queried successfully. New service belongs only to
+Jarvis AI; original Jarvis unchanged. JARVIS_SIM_DATABASE_URL references the
+new Postgres service; redeploy skipped and live harness remains health-only.
+Postgres adapter now checks configured and actual database name before schema
+creation. Private one-shot adapter check staged, not yet approved/deployed.
+It uses the exact committed adapter, verifies source hash, requires private
+Railway hostname and TLS, initializes one normal simulator baseline event if
+empty, checks readback after reconnection, and exits without restart. Local
+SQLite records are not migrated. PostgreSQL adapter validation remains open.
+
+Security review (local development scope): authenticated API, fixed tool
+registry with validated schemas, no arbitrary shell/SQL/device access, bounded
+tool loop and context, no disk transcript/raw reasoning, opt-in redacted
+inspector, separate simulator database, no physical connection or arming.
+These are code review and regression/live evidence, not a penetration test.
+Before exposing the Sprint 1 app publicly: enforce ingress request/rate limits,
+separate operator sessions/roles as needed, protect credentials and sensitive
+content, verify cancellation and database privileges/backup policy. Redaction
+is best-effort, not a guarantee; private TLS does not independently verify a
+self-signed server certificate. Single-worker/synchronous DB design remains a
+development constraint. Sprint 0's legacy tracked-data/history review and
+physical isolation/rollback remain open. Do not expose or activate body control.
+
+Sprint 1 core roadmap exit demonstrated; close after PostgreSQL adapter check.
