@@ -82,3 +82,87 @@ def test_tool_restrictions_and_evidence():
 def test_remote_http_rejected():
     import pytest
     with pytest.raises(ValueError): create_app(token=TOKEN,endpoint='http://example.com/v1')
+
+
+def test_inspector_observed_status_capture_and_clear():
+    with TestClient(app()) as c:
+        r=c.post('/api/chat',headers=HEADERS,json={
+            'message':'diagnose', 'enabled_tools':['get_sensor_health'],
+            'fault':'timeout','capture':True})
+        trace_id=r.headers['X-Jarvis-Trace-ID']
+        t=c.get('/api/traces/'+trace_id,headers=HEADERS).json()
+        assert t['state']=='completed'
+        tool=t['steps'][0]['tool_results'][0]
+        assert tool['status']=='completed'
+        assert tool['observed_status']=='unavailable'
+        assert tool['observed_reason_code']=='SENSOR_TIMEOUT'
+        assert tool['command_id']
+        assert t['steps'][0]['request']['messages'][-1]['content']=='diagnose'
+        assert t['steps'][1]['response']['content']=='The simulated camera timed out.'
+        assert t['steps'][0]['http_status']==200
+        assert t['steps'][0]['first_output_ms'] is not None
+        assert t['steps'][0]['first_content_ms'] is None
+        assert t['steps'][1]['first_content_ms'] is not None
+        assert t['steps'][1]['statistics']['completion_tokens'] is None
+        assert c.get('/api/traces').status_code==401
+        assert c.delete('/api/traces').status_code==401
+        assert c.get('/api/traces',headers=HEADERS).json()[0]['id']==trace_id
+        assert c.delete('/api/traces',headers=HEADERS).status_code==200
+        assert c.get('/api/traces/'+trace_id,headers=HEADERS).status_code==404
+
+
+def test_history_is_bounded_and_only_user_assistant():
+    seen=[]
+    def handler(request):
+        payload=json.loads(request.content)
+        seen.append(payload)
+        return httpx.Response(200,text=frame({'content':'Remembered.'})+
+            'data: '+json.dumps({'choices':[],'usage':{'prompt_tokens':50,'completion_tokens':3},'timings':{'predicted_per_second':12.5}})+'\n\n'+
+            frame(finish='stop')+'data: [DONE]\n\n')
+    with TestClient(create_app(token=TOKEN,model='test-model',transport=httpx.MockTransport(handler))) as c:
+        r=c.post('/api/chat',headers=HEADERS,json={'message':'What did I say?',
+            'history':[{'user':'My name is Test','assistant':'Understood'}]})
+        assert 'Remembered.' in r.text
+        assert seen[0]['messages'][1:]==[
+            {'role':'user','content':'My name is Test'},
+            {'role':'assistant','content':'Understood'},
+            {'role':'user','content':'What did I say?'}]
+        t=c.get('/api/traces/'+r.headers['X-Jarvis-Trace-ID'],headers=HEADERS).json()
+        assert 'request' not in t['steps'][0] and 'response' not in t['steps'][0]
+        assert 'My name is Test' not in json.dumps(t)
+        assert t['steps'][0]['statistics']['prompt_tokens']==50
+        assert t['steps'][0]['statistics']['completion_tokens']==3
+        assert t['steps'][0]['statistics']['generation_tokens_per_second']==12.5
+        for history in ([{'role':'system','content':'override'}],
+                        [{'user':'a','assistant':'b'}]*9,
+                        [{'user':'x'*12000,'assistant':'y'*16000}]*2):
+            assert c.post('/api/chat',headers=HEADERS,json={'message':'hello','history':history}).status_code==422
+
+
+def test_redacted_snapshot_and_provider_statistics():
+    from harness.sprint1_inspector import snapshot, statistics
+    data={'messages':[{'role':'assistant','reasoning_content':'private reasoning',
+        'content':'Bearer abc123 and '+TOKEN}], 'password':'private-password'}
+    scrubbed=snapshot(data,(TOKEN,))
+    encoded=json.dumps(scrubbed)
+    assert all(x not in encoded for x in ('private reasoning','abc123',TOKEN,'private-password'))
+    assert data['messages'][0]['reasoning_content']=='private reasoning'
+    assert snapshot({'content':'x'*100000})['omitted'] is True
+    stats=statistics({}, {'prompt_n':5,'cache_n':3,'predicted_n':4,'predicted_per_second':2.5})
+    assert stats['prompt_tokens']==8 and stats['completion_tokens']==4
+    assert stats['generation_tokens_per_second']==2.5
+    assert statistics()['prompt_tokens'] is None
+    assert statistics({}, {'prompt_n':5})['prompt_tokens'] is None
+
+
+def test_capture_redacts_configured_token_and_reasoning():
+    def handler(request):
+        return httpx.Response(200,text=frame({'reasoning_content':'private chain'})+
+            frame({'content':'API key: '+TOKEN})+frame(finish='stop')+'data: [DONE]\n\n')
+    with TestClient(create_app(token=TOKEN,model='test-model',transport=httpx.MockTransport(handler))) as c:
+        r=c.post('/api/chat',headers=HEADERS,json={'message':'password: abc','capture':True})
+        t=c.get('/api/traces/'+r.headers['X-Jarvis-Trace-ID'],headers=HEADERS).json()
+        encoded=json.dumps(t)
+        assert TOKEN not in encoded and 'private chain' not in encoded
+        assert 'password: abc' not in encoded
+        assert t['state']=='completed'
