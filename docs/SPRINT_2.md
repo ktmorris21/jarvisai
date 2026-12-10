@@ -1,0 +1,22 @@
+# Sprint 2 — Cloud inference and lifecycle
+
+Status: started 2026-12-10; planning and read-only discovery only. Base: Sprint 1 closeout 56f9868a3ee7f9623350f624c98b5da8afd49340. No pod or volume created, no deployment, no Pi changes.
+
+## Candidate
+
+Qwen/Qwen4-35B-A3B (Apache-2.0), released December 4, 2026, MTP update December 7. Official model card: https://huggingface.co/Qwen/Qwen4-35B-A3B . Vision and native tool use are documented; actual streaming/tool history, reasoning handling and image performance must be verified against the selected engine. First candidate: https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF Q4_K_M (~32.9 GB on disk; separate vision projector; optional MTP sidecar). Requires llama.cpp qwen4_moe support. Pin the exact engine build, weight revision and filenames/hashes before deployment. The model's additional n-gram table changes RAM/disk needs; measure actual residency, not nominal active parameter count. Start with 16384 context, one concurrent sequence, no speculative decoding; 48 GB GPU candidate, measure host RAM and disk requirements. vLLM with supported Qwen4 checkpoint/quantization is a second experiment, not a commitment; avoid comparing different quantizations as pure engine performance. Known-good Qwen3.6/llama.cpp remains fallback.
+
+## Operator-controlled resources
+
+Prefer a dedicated standard Runpod network volume mounted at /workspace, initially 100 GB for one quantized candidate, image projector and manifests; verify actual free space before downloading. Select data center after checking GPU availability. Storage survives termination, costs continue without a GPU; keep a separate copy of manifest, not private runtime data. See https://docs.runpod.io/storage/network-volumes and https://docs.runpod.io/pods/pricing . Account discovery found no existing network volumes. Existing unrelated pods are out of scope. No paid resource is authorized by this document.
+
+Provisional first experiment: 48 GB A40, RTX A6000 or L40S depending on availability and quote. Catalog Secure Cloud reference rates $0.59/$0.69/$1.09 per hour respectively; not a stock guarantee. Get explicit operator approval for volume size/region, GPU rate and session budget before creating resources. Terminate compute after experiment if network volume persistence is verified; preserve only approved storage. GPU capacity may be unavailable on restart/recreation.
+
+## Incremental work
+
+1. Establish reproducible pinned CUDA llama.cpp runtime and model manifest, download only selected weights plus matching projector. No unreviewed remote tokenizer code on a privileged host. Authenticate inference with a dedicated random key, use TLS proxy, verify unauthorized requests are rejected; expose only the required inference surface, not shell/admin APIs or web UI. Keep credentials in operator-managed secrets, never Git or inspector. No Runpod management credential available to model.
+2. Validate authenticated readiness, native streaming text/tools, multi-turn tool evidence, reasoning compatibility, and direct synthetic image input before any physical images. Test same Sprint 1 camera diagnosis and history, measure end-to-end and provider timings, GPU/host memory, startup and failures. Record exact checkpoint/engine/context/sampling configuration and observed cost; use identical workloads when comparing engines.
+3. Extend harness operator-only inference status and profile controls where necessary; preserve Sprint 1 provider abstraction and local fallback. Distinguish stopped, starting, ready, unreachable, failed and unknown where evidence permits. No auto-rental/restart. Keep persistent events and conversation semantics independent of inference. Do not deploy public Sprint 1 app until ingress/auth/rate/size/cancellation and cloud boundaries are reviewed.
+4. Stop/terminate the test pod, independently confirm actual compute billing/resource state; verify harness remains available and reports offline. Recreate using same volume and pinned configuration; demonstrate no weight redownload, repeat chat/tool test. Record residual storage cost and rollback. Do not connect body or enable motion.
+
+Exit evidence: actual start, chat, tool execution, synthetic image, stop/offline and restore with cached weights; actual resource/billing check; benchmark results, limitations, security checks and rollback. Sprint 0 unresolved safeguards still gate physical integration. No live Qwen4 runtime or paid resource has yet been validated.
