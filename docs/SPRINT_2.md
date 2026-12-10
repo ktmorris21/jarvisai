@@ -1,6 +1,6 @@
 # Sprint 2 — Cloud inference and lifecycle
 
-Status: cloud inference operational and interactive demonstration passed on 2026-12-10. Full compute stop/reprovision and billing cessation check deferred while operator keeps the GPU running. Historical increments below describe evidence at the time; no Pi changes.
+Status: COMPLETE by operator acceptance on 2026-12-10, with full compute stop/reprovision and billing cessation check explicitly deferred while operator keeps the GPU running. Historical increments below describe evidence at the time; no Pi changes.
 
 ## Candidate
 
@@ -102,3 +102,7 @@ Operator requested editable operational instructions and separate session overri
 ### Early persistent model-managed memory
 
 Operator requested memory writing before Sprint 2 closeout. Added memory_set/get/list/delete to the existing enabled tool registry; model chooses keys, JSON values and whether to recall, update or forget. Separate dedicated database table jarvis_model_memory_v1 stores key, JSON value, immutable row ID, UTC created/updated times and revision. Bounded 256 records, 4096 UTF-8 JSON bytes per value, list metadata with prefix/pagination; no automatic eviction, memory injection, raw sensor logging or arbitrary SQL. Obvious credential patterns and known operator/inference credentials rejected on writes (best effort, not a complete secret detector). Existing tool-call and context limits remain. Administration database browser now selects diagnostics or memories; both support reviewed selective and bulk deletion, memory deletion uses a revision-sensitive snapshot. Diagnostic evidence and deployed profiles remain separate. No existing prompt was overwritten. Tested 33 targeted regressions on isolated SQLite and mock provider, including tool-loop write, persistence across reopen, CRUD, limits, auth and admin deletion; JS syntax and 49 unique HTML IDs verified. Live PostgreSQL migration and Qwen4 save/recall demonstration pending. Full memory semantics, provenance/freshness policies and autonomy remain future sprint work.
+
+## Final closeout — operator acceptance, 2026-12-10
+
+Operator reported memory increment working well and explicitly accepted Sprint 2 complete. Railway deployment of d942dbe verified SUCCESS. Final scope: cloud inference and inspector, persistent editable persona/operational prompts with independent session overrides, estimated context and output budgets, operator database browser and cleanup, model-managed persistent memory CRUD. Last regression run: 33 passed; operator live acceptance reported, detailed memory transcript not collected. Earlier direct synthetic vision test was on Runpod, not a physical image through the full harness. No further simulated testing requested. Full compute shutdown/billing cessation/cold reprovision remains deferred, as does richer memory semantics (Sprint 7). No physical connection or motion authorized. Leave existing resources unchanged; verify Sprint 0 isolation and disarmed state before Sprint 3 real-body integration. Next sprint begins in a new project chat.

@@ -14,7 +14,7 @@ Voice interaction must precede locomotion. Self-diagnostics must be available ea
 | --- | --- | --- | --- |
 | 0 | Isolation and baseline | New Pi clone and cloud environment isolated, motors disarmed | In progress |
 | 1 | Harness and inspector | Browser chat, simulated tools and trace inspection | Complete (2026-12-10) |
-| 2 | Runpod inference | Start, use, stop and restore model without re-downloading weights | Operational; full compute stop/billing check deferred (2026-12-10) |
+| 2 | Runpod inference | Start, use, stop and restore model without re-downloading weights | Complete by operator acceptance (2026-12-10); full compute stop/billing check deferred |
 | 3 | Body bridge and self-diagnostics | Jarvis diagnoses real Pi/bridge/ROS health and injected faults | Planned |
 | 4 | Visual and spatial perception | Jarvis inspects real photographs and LiDAR maps | Planned |
 | 5 | Self-hosted voice | Natural speech interaction and verbal troubleshooting, motors disarmed | Planned |
@@ -50,12 +50,12 @@ Development evidence and local procedure: [Sprint 1 runbook](docs/SPRINT_1.md).
 
 ### Sprint 2 — Cloud inference and lifecycle
 
-- Target Qwen4-35B-A3B, subject to verifying exact checkpoint, license, vision/tool-call support and inference engine compatibility. Compare llama.cpp and vLLM where supported; benchmark real image and tool-call workloads as well as text.
+- Target Qwen4-35B-A3B, subject to verifying exact checkpoint, license, vision/tool-call support and inference engine compatibility. Operator selected llama.cpp exclusively for Sprint 2; text, tool calls and synthetic vision validated. Physical image workloads remain Sprint 4.
 - Use Runpod GPU pods with reproducible configuration, authenticated inference, persistent model storage and explicit operator start/stop. Candidate sizes/quantizations are not commitments; choose using measured memory, latency and cost.
 - Record provider status, startup/load failures, time to first token, token rate, GPU memory where exposed and estimated session cost. Harness remains usable with model offline; stop does not discard memory or authorize a new rental.
 - Protect credentials, transport and administrative endpoints; do not expose an unrestricted inference or pod-management API to the model.
 
-**Exit:** Operator can start, converse, execute tools, stop and later restore without downloading weights again. Confirm actual billing/resource state; document storage charges and possible GPU availability constraints.
+**Exit:** Operator accepted Sprint 2 complete on 2026-12-10. See [Sprint 2 runbook](docs/SPRINT_2.md). Cloud chat, tool execution, persistent profiles, memory tools and database administration demonstrated; container replacement recovery and ingress outage validated. Full compute stop/billing cessation and cold reprovision remain deferred.
 
 ### Sprint 3 — Body bridge and self-diagnostics
 
@@ -100,7 +100,7 @@ Development evidence and local procedure: [Sprint 1 runbook](docs/SPRINT_1.md).
 
 ### Sprint 7 — Persistent model-managed memory
 
-- Adapt Reinsmith state_list/get/set/delete into PostgreSQL, with bounded JSON, timestamps, revisions and namespaces. Provide search and event-history tools.
+- Extend the basic model-managed memory_list/get/set/delete already delivered in Sprint 2 (PostgreSQL, bounded JSON, timestamps and revisions) with namespaces, search and richer event-history tools.
 - Distinguish working state, observations/episodic and semantic memory, conversation and objective telemetry/audit. Model can curate its own state but not edit authoritative logs or safety rules.
 - Include observation time, update time, provenance, confidence where appropriate, and freshness/decay semantics. Avoid automatically treating old physical observations as present facts. Keep media and sensitive records limited and retention-controlled.
 - Preserve data across pod/harness restarts, independent of inference provider.
@@ -127,4 +127,4 @@ Development evidence and local procedure: [Sprint 1 runbook](docs/SPRINT_1.md).
 
 ## Development practice
 
-Work incrementally; update status only after evidence. For each sprint record commits, tests, runtime verification, operator demonstrations, open risks and rollback. Proposed next action: complete Sprint 0, then Sprint 1. No implementation or cloud resources were changed by establishing this roadmap.
+Work incrementally; update status only after evidence. For each sprint record commits, tests, runtime verification, operator demonstrations, open risks and rollback. Next: Sprint 3 planning and read-only body bridge work, with unresolved Sprint 0 isolation/safety gates verified before connecting physical hardware. Complete full compute lifecycle validation when the operator is ready to stop the GPU.
