@@ -2,7 +2,6 @@
 import json
 import math
 import re
-from copy import deepcopy
 
 MAX_SNAPSHOT = 96 * 1024
 # Defense in depth only: arbitrary private content cannot be reliably detected.
