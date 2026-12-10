@@ -1,20 +1,47 @@
-import requests, pathlib, hashlib, tarfile, shutil
-d=pathlib.Path('/workspace-global/runtime/b12977')
-names=['llama-b12977-bin-ubuntu-cuda-12.8-x64.tar.gz','cudart-llama-b12977-bin-ubuntu-cuda-12.8-x64.tar.gz']
-j=requests.get('https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/b12977',timeout=15).json()
-assert j['target_commitish']=='1579b02545274244eb159d204218d8dfab37baf0'
-for name in names:
- a=next(a for a in j['assets'] if a['name']==name)
- expected=a['digest'].split(':')[1]
- local=pathlib.Path(name)
- h=hashlib.sha256()
- with requests.get(a['browser_download_url'],stream=True,timeout=(15,90)) as r:
-  r.raise_for_status()
-  with local.open('wb') as f:
-   for block in r.iter_content(1024*1024): f.write(block);h.update(block)
- assert h.hexdigest()==expected, name
- print(name,local.stat().st_size,'SHA256 OK',flush=True)
- shutil.copyfile(local,d/name)
- with tarfile.open(local) as tf: tf.extractall('runtime',filter='data')
- print(name,'extracted',flush=True)
-pathlib.Path('runtime.done').touch()
+"""Restore pinned upstream CUDA runtime, using verified persistent cache first."""
+import hashlib
+import pathlib
+import shutil
+import tarfile
+
+CACHE = pathlib.Path('/workspace-global/runtime/b12977')
+BASE = 'https://github.com/ggml-org/llama.cpp/releases/download/b12977/'
+ARCHIVES = {
+    'llama-b12977-bin-ubuntu-cuda-12.8-x64.tar.gz': '894a5a682bf6dd95782b2f3225da8eb042ec99dc1d934b0d6d8ac1088a2b9ef9',
+    'cudart-llama-b12977-bin-ubuntu-cuda-12.8-x64.tar.gz': '55bdcd57443b431f9397a7256dc9d292ceb9b001e452405be0d72662bc948964',
+}
+
+def verify(path, expected):
+    with path.open('rb') as f:
+        digest = hashlib.file_digest(f, 'sha256').hexdigest()
+    if digest != expected:
+        raise RuntimeError(f'Archive checksum mismatch: {path.name}')
+
+def restore():
+    marker = pathlib.Path('runtime.done')
+    marker.unlink(missing_ok=True)
+    CACHE.mkdir(parents=True, exist_ok=True)
+    for name, expected in ARCHIVES.items():
+        cached = CACHE / name
+        local = pathlib.Path(name)
+        if cached.exists():
+            shutil.copyfile(cached, local)
+            verify(local, expected)
+            print(name, 'cached SHA256 OK', flush=True)
+        else:
+            import requests
+            with requests.get(BASE+name, stream=True, timeout=(15,90)) as response:
+                response.raise_for_status()
+                with local.open('wb') as f:
+                    for block in response.iter_content(1024*1024):
+                        f.write(block)
+            verify(local, expected)
+            shutil.copyfile(local, cached)
+            print(name, 'downloaded SHA256 OK', flush=True)
+        with tarfile.open(local) as archive:
+            archive.extractall('runtime', filter='data')
+        print(name, 'extracted', flush=True)
+    marker.touch()
+
+if __name__ == '__main__':
+    restore()
