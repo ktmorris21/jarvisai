@@ -2,6 +2,7 @@
 Retains only bounded normalized output; never captures raw reasoning or headers.
 """
 import json
+import math
 from typing import Protocol, AsyncIterator
 import httpx
 
@@ -32,6 +33,7 @@ class OpenAICompatibleProvider:
         total_bytes = 0
         try:
             async with self.client.stream('POST', 'chat/completions', json=payload) as response:
+                yield {'type':'http_status','status':response.status_code}
                 response.raise_for_status()
                 lines = []
                 async for line in response.aiter_lines():
@@ -65,6 +67,10 @@ class OpenAICompatibleProvider:
                     usage = chunk.get('usage')
                     if isinstance(usage, dict):
                         yield {'type':'usage','usage':{k:v for k,v in usage.items() if k in ('prompt_tokens','completion_tokens','total_tokens') and type(v) is int and v >= 0}}
+                    timings = chunk.get('timings')
+                    if isinstance(timings, dict):
+                        allowed = ('prompt_n','cache_n','predicted_n','prompt_ms','predicted_ms','prompt_per_second','predicted_per_second')
+                        yield {'type':'timings','timings':{k:v for k,v in timings.items() if k in allowed and type(v) in (int,float) and 0 <= v <= 1e15 and math.isfinite(v)}}
                     choices = chunk.get('choices', [])
                     if not choices:
                         continue
