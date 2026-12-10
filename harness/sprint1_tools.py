@@ -7,6 +7,7 @@ from time import perf_counter
 from typing import Literal
 from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from .sprint1_events import sqlite_store
 
 
 def now():
@@ -39,43 +40,60 @@ class Tool:
 REGISTRY = {
     'get_robot_status': Tool('Inspect simulated body status; never real hardware.', Empty),
     'get_sensor_health': Tool('Inspect simulated sensor health and freshness.', SensorArgs),
-    'get_command_trace': Tool('Read a simulated command outcome by command_id.', TraceArgs),
+    'get_command_trace': Tool('Read a retained historical simulated command outcome by command_id.', TraceArgs),
     'get_harness_status': Tool('Inspect harness status and session fault configuration.', Empty),
-    'get_recent_events': Tool('List bounded simulated diagnostic events.', Empty),
+    'get_recent_events': Tool('List up to 20 recent simulated diagnostic events, oldest to newest. Historical events are not current sensor readings.', Empty),
 }
 
 
 class Simulator:
-    def __init__(self, fault='none'):
-        self.fault = fault
-        self.events = []
-        self.last_command = uuid4().hex
+    def __init__(self, fault=None, store=None):
+        self.store = store if store is not None else sqlite_store(":memory:")
+        latest = self.store.recent(1)
+        self.current = latest[-1] if latest else None
+        if self.current is None or fault is not None:
+            self.apply_fault(fault or 'none')
+
+    @property
+    def fault(self):
+        return self.current['fault']
+
+    @property
+    def last_command(self):
+        return self.current['command_id']
+
+    def apply_fault(self, fault):
+        # The operator changes the fixture. Repeated chat turns do not create probes.
+        if self.current is not None and self.fault == fault:
+            return
         status = {'none':'completed', 'timeout':'timed_out', 'unavailable':'failed',
                   'malformed':'unknown'}[fault]
         reason = {'none':'SIMULATED_OK', 'timeout':'SENSOR_TIMEOUT',
                   'unavailable':'SENSOR_UNAVAILABLE', 'malformed':'INVALID_RESULT'}[fault]
-        self.events.append({'command_id': self.last_command, 'status': status,
-                            'reason_code': reason, 'source': 'simulator',
-                            'timestamp': now(), 'operation': 'camera_probe'})
+        event = {'command_id':uuid4().hex, 'status':status, 'reason_code':reason,
+                 'source':'simulator', 'timestamp':now(), 'operation':'camera_probe',
+                 'fault':fault}
+        self.store.append(event)
+        self.current = event
 
     def execute(self, name, args):
         if name == 'get_robot_status':
             return {'mode':'simulation', 'armed':False, 'physical_connection':False,
-                    'last_command_id':self.last_command}
+                    'last_command_id':self.last_command, 'fault':self.fault}
         if name == 'get_harness_status':
             return {'status':'running', 'body':'simulated', 'fault':self.fault}
         if name == 'get_recent_events':
-            return {'events':self.events[-20:]}
+            return {'events':self.store.recent()}
         if name == 'get_command_trace':
-            return next((e for e in self.events if e['command_id'] == args.command_id),
-                        {'status':'unknown', 'reason_code':'NOT_FOUND'})
+            return self.store.get(args.command_id) or {'status':'unknown', 'reason_code':'NOT_FOUND'}
         if name == 'get_sensor_health':
             if args.sensor == 'camera' and self.fault != 'none':
                 return {'sensor':args.sensor, 'status':'unknown' if self.fault == 'malformed' else 'unavailable',
                         'fresh':False, 'age_seconds':None, 'last_command_id':self.last_command,
-                        'reason_code':self.events[0]['reason_code']}
+                        'reason_code':self.current['reason_code'], 'probe_timestamp':self.current['timestamp']}
             return {'sensor':args.sensor, 'status':'ok', 'fresh':True,
-                    'age_seconds':0, 'simulated':True}
+                    'age_seconds':0, 'simulated':True, 'observation_timestamp':now(),
+                    **({'last_command_id':self.last_command, 'probe_timestamp':self.current['timestamp']} if args.sensor == 'camera' else {})}
         raise ValueError('Unregistered tool')
 
 
@@ -92,5 +110,7 @@ def execute_call(call, enabled, simulator):
             result.update(status='completed', result=output)
     except (ValidationError, ValueError, TypeError):
         result.update(status='rejected', reason_code='INVALID_ARGUMENTS')
+    except Exception:
+        result.update(status='failed', reason_code='DIAGNOSTIC_UNAVAILABLE')
     result['duration_ms'] = round((perf_counter()-started)*1000, 2)
     return result
