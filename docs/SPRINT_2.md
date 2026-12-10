@@ -34,3 +34,14 @@ Storage design revised to a dedicated Runpod Global Volume (beta), mounted at /w
 ## CUDA runtime bootstrap — 2026-12-10
 
 Actual pinned llama.cpp v1.1.1 commit 1579b02545274244eb159d204218d8dfab37baf0; model revision a13293c9b6e09d4a3d767b3f5cad8e0b8491eb11 of ggml-org/Qwen4-35B-A3B-GGUF. First verified shard reports architecture qwen4exp (corrects provisional qwen4_moe naming above), present in pinned engine source. Total selected files 33,512,032,704 bytes (including Q8_0 vision projector). Build and download started on A40; SHA256 checks on downloaded and persisted files, first shard verified. No public port or credential exposure. Source scripts under ops/runpod/ are initial development bootstrap, not yet end-to-end verified. Build targets SM86; use appropriate CUDA architecture for other GPUs. The server uses explicit --load-mode none --lazy-mode off to avoid random on-demand reads from object storage. Local smoke test checks auth, SSE, native tools and tool history, and a synthetic red image. Smoke runner is bounded to 30 minutes for prerequisites and leaves only a loopback server if it starts. No actual successful inference is claimed yet. Operator-only control and auth proxy integration remain outstanding.
+
+## Future enhancement — precompiled inference container
+
+Operator-requested follow-up: minimize cold-start time by distributing a precompiled, versioned llama.cpp CUDA container instead of compiling llama.cpp each time a Runpod GPU pod is provisioned. Startup latency is the primary motivation; reduced idle GPU rental expense is secondary.
+
+- Build and publish an OCI/Docker image using a pinned llama.cpp commit and CUDA base image, preferably through CI without renting a GPU for compilation. Include appropriate supported CUDA compute architectures and validate on actual GPU hardware.
+- Keep GGUF weights and vision projectors in the persistent model volume, independent of the runtime image, so models and instructions remain readily interchangeable. Inject credentials at deployment; never bake them into the image.
+- Pin production image digests, retain previous working versions for rollback, and test readiness, authenticated streaming, tool calls and vision after image updates.
+- Measure pod provisioning, image pull, model loading and time to first successful inference separately. Acceptance: a newly provisioned pod can restore inference from persistent weights without source compilation or model redownload.
+
+Deferred until the initial inference configuration is validated; not a prerequisite for the current installation.
