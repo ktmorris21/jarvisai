@@ -116,7 +116,10 @@ class Bridge:
             await asyncio.wait_for(ws.send_json({"type":"welcome","version":VERSION,
                                                 "session_id":self.session_id}), 3)
             while True:
-                raw = await asyncio.wait_for(ws.receive_text(), HEARTBEAT_TIMEOUT)
+                remaining = HEARTBEAT_TIMEOUT - (monotonic() - self.last_seen)
+                if remaining <= 0:
+                    raise TimeoutError
+                raw = await asyncio.wait_for(ws.receive_text(), remaining)
                 if len(raw.encode()) > MAX_FRAME:
                     raise ValueError("Oversize frame")
                 message = json.loads(raw)
