@@ -13,7 +13,7 @@ Voice interaction must precede locomotion. Self-diagnostics must be available ea
 | Sprint | Focus | Demonstration | Status |
 | --- | --- | --- | --- |
 | 0 | Isolation and baseline | New Pi clone and cloud environment isolated, motors disarmed | In progress |
-| 1 | Harness and inspector | Browser chat, simulated tools and trace inspection | Planned |
+| 1 | Harness and inspector | Browser chat, simulated tools and trace inspection | In progress |
 | 2 | Runpod inference | Start, use, stop and restore model without re-downloading weights | Planned |
 | 3 | Body bridge and self-diagnostics | Jarvis diagnoses real Pi/bridge/ROS health and injected faults | Planned |
 | 4 | Visual and spatial perception | Jarvis inspects real photographs and LiDAR maps | Planned |
@@ -30,13 +30,15 @@ Live progress and operator procedure: [Sprint 0 isolation runbook](docs/SPRINT_0
 - Confirm new repo, clone remote and current Pi commit; inspect dirty tree, installed service units, environment files, tokens and destinations without exposing credentials.
 - Operator is linking a new Railway project. Establish distinct service, database, secrets, device identity and deployment target; never use the original project's database or credentials.
 - Inspect inherited auto-start units and disable conflicting legacy voice, Nav2, frontier, executive/autonomy and drive services on the clone only. Preserve the existing mapping/perception baseline and map backups. Do not assume all units are present or running.
-- Audit tracked runtime artifacts (including jarvis.db and bytecode), sensitive history and .gitignore. Repository is private; privacy does not replace secret rotation or data hygiene. Do not silently rewrite history or delete the only copy of a map/database.
+- Audit tracked runtime artifacts (including jarvis.db and bytecode), sensitive history and .gitignore. Repository is public by operator decision; credentials, private runtime data and sensitive history must be protected. Do not silently rewrite history or delete the only copy of a map/database.
 - Establish test baseline, deployment/rollback instructions and a physically disarmed starting state. Keep the old application isolated until a new harness entry point is ready.
 - This documentation commit is not a completed isolation or deployment.
 
 **Exit:** Operator verifies the original project is unaffected, new Pi and Railway configuration cannot address original infrastructure, no legacy actuator service is competing for motors, and safe rollback is available.
 
 ### Sprint 1 — Harness and inspector
+
+Development evidence and local procedure: [Sprint 1 runbook](docs/SPRINT_1.md).
 
 - Adapt Reinsmith's Python/FastAPI provider interface, OpenAI-compatible streaming, agent/tool loop, schemas, template configuration, telemetry and inspector. Do not transplant its loopback-only launcher or unauthenticated UI to the public cloud.
 - Externalize identity, operational prompts, model ID, endpoint, sampling settings and context budget; support model/prompt swapping. Begin with a simulated body adapter and local or remote inference.
