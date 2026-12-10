@@ -16,13 +16,22 @@ from pydantic import BaseModel, ConfigDict, Field
 from typing import Literal
 from .sprint1_provider import OpenAICompatibleProvider, ProviderError
 from .sprint1_tools import REGISTRY, Simulator, execute_call, now
+from .sprint1_inspector import snapshot, statistics, evidence_summary
 
 ROOT = Path(__file__).resolve().parent
+
+
+class PreviousTurn(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    user: str = Field(min_length=1,max_length=12000)
+    assistant: str = Field(min_length=1,max_length=16000)
 
 
 class Turn(BaseModel):
     model_config = ConfigDict(extra='forbid')
     message: str = Field(min_length=1,max_length=12000)
+    history: list[PreviousTurn] = Field(default_factory=list,max_length=8)
+    capture: bool = False
     enabled_tools: list[str] = Field(default_factory=list,max_length=5)
     fault: Literal['none','timeout','unavailable','malformed'] = 'none'
 
@@ -40,6 +49,12 @@ def create_app(token=None, endpoint=None, model=None, transport=None):
     identity = (ROOT/'sprint1_identity.txt').read_text()
     operations = (ROOT/'sprint1_operations.txt').read_text()
     traces = OrderedDict()
+    expiry = {}
+    def prune():
+        for trace_id, deadline in list(expiry.items()):
+            if perf_counter() >= deadline:
+                traces.pop(trace_id, None)
+                expiry.pop(trace_id, None)
     gate = asyncio.Lock()
 
     @asynccontextmanager
@@ -81,6 +96,11 @@ def create_app(token=None, endpoint=None, model=None, transport=None):
         from fastapi.responses import Response
         return Response((ROOT/'sprint1_console.js').read_text(),media_type='application/javascript')
 
+    @app.get('/console.css')
+    def stylesheet():
+        from fastapi.responses import Response
+        return Response((ROOT/'sprint1_console.css').read_text(),media_type='text/css')
+
     @app.get('/api/status',dependencies=[Depends(auth)])
     async def status():
         try:
@@ -89,6 +109,7 @@ def create_app(token=None, endpoint=None, model=None, transport=None):
             readiness = 'ready' if model and model in models else 'configured_model_not_listed'
         except (ProviderError,TimeoutError):
             readiness = 'unavailable'
+        prune()
         return {'inference':readiness,'model':model or None,'simulator':True,'armed':False,
                 'trace_count':len(traces),'persistence':'in-memory only'}
 
@@ -96,8 +117,22 @@ def create_app(token=None, endpoint=None, model=None, transport=None):
     def tools():
         return [v.definition(k) for k,v in REGISTRY.items()]
 
+    @app.get('/api/traces',dependencies=[Depends(auth)])
+    def trace_list():
+        prune()
+        return [{k:t.get(k) for k in ('id','started_at','state','duration_ms','capture')} for t in reversed(list(traces.values()))]
+
+    @app.delete('/api/traces',dependencies=[Depends(auth)])
+    def clear_traces():
+        for trace_id in list(traces):
+            if traces[trace_id]['state'] != 'running':
+                del traces[trace_id]
+                expiry.pop(trace_id,None)
+        return {'status':'completed'}
+
     @app.get('/api/traces/{trace_id}',dependencies=[Depends(auth)])
     def trace(trace_id:str):
+        prune()
         if trace_id not in traces:
             raise HTTPException(404,'Trace not retained')
         return traces[trace_id]
@@ -110,17 +145,27 @@ def create_app(token=None, endpoint=None, model=None, transport=None):
             raise HTTPException(422,'Unknown tool')
         if gate.locked():
             raise HTTPException(429,'One active run allowed')
-        # No raw prompt, reasoning, credentials or model arguments are retained.
+        if len(turn.message.encode()) + sum(len(h.user.encode())+len(h.assistant.encode()) for h in turn.history) > 48000:
+            raise HTTPException(422,'Conversation exceeds 48 KB input budget; start a new chat')
+        # Content snapshots require explicit per-turn opt-in; no raw reasoning or headers.
         trace_id = uuid4().hex
         async def run():
+            if gate.locked():
+                yield 'data: '+json.dumps({'type':'error','text':'One active run allowed'})+'\n\n'
+                return
             async with gate:
+                prune()
                 while len(traces)>=20:
-                    traces.popitem(last=False)
-                t = {'id':trace_id,'started_at':now(),'state':'running','steps':[],'model':model}
+                    old_id, _ = traces.popitem(last=False)
+                    expiry.pop(old_id,None)
+                t = {'id':trace_id,'started_at':now(),'state':'running','steps':[],'model':model,'capture':turn.capture,'retention_minutes':30,'fault':turn.fault}
                 traces[trace_id]=t
                 start=perf_counter()
                 sim=Simulator(turn.fault)
-                messages=[{'role':'system','content':identity+'\n'+operations}, {'role':'user','content':turn.message}]
+                messages=[{'role':'system','content':identity+'\n'+operations}]
+                for h in turn.history:
+                    messages.extend([{'role':'user','content':h.user},{'role':'assistant','content':h.assistant}])
+                messages.append({'role':'user','content':turn.message})
                 seen=set()
                 def event(data):
                     return 'data: '+json.dumps({'trace_id':trace_id,**data},ensure_ascii=True)+'\n\n'
@@ -130,23 +175,35 @@ def create_app(token=None, endpoint=None, model=None, transport=None):
                             step={'step':index,'started_at':now(),'tool_results':[]}
                             t['steps'].append(step)
                             clock=perf_counter()
+                            step.update(first_output_ms=None,first_content_ms=None,usage={},timings={})
+                            yield event({'type':'step','index':index})
                             payload={'model':model,'messages':messages,'stream':True,'n':1,
                                      'temperature':0.7,'max_tokens':2048}
                             if turn.enabled_tools:
                                 payload.update(tools=[REGISTRY[n].definition(n) for n in sorted(set(turn.enabled_tools))],tool_choice='auto')
+                            if turn.capture:
+                                step['request']=snapshot(payload,(token,key))
                             calls=[]; content=''; reasoning=''; done=None
                             stream=app.state.provider.stream_chat(payload)
                             try:
                                 async for e in stream:
+                                    if e['type'] in ('reasoning','content','tool_call') and step['first_output_ms'] is None:
+                                        step['first_output_ms']=round((perf_counter()-clock)*1000,2)
                                     if e['type']=='reasoning':
                                         reasoning+=e['text']
                                     elif e['type']=='content':
+                                        if step['first_content_ms'] is None:
+                                            step['first_content_ms']=round((perf_counter()-clock)*1000,2)
                                         content+=e['text']
                                         yield event(e)
                                     elif e['type']=='tool_call':
                                         calls.append(e['call'])
                                     elif e['type']=='usage':
-                                        step['usage']=e['usage']
+                                        step['usage'].update(e['usage'])
+                                    elif e['type']=='timings':
+                                        step['timings'].update(e['timings'])
+                                    elif e['type']=='http_status':
+                                        step['http_status']=e['status']
                                     elif e['type']=='done':
                                         done=e['finish_reason']
                                     if len(content)+len(reasoning)>65536:
@@ -154,6 +211,9 @@ def create_app(token=None, endpoint=None, model=None, transport=None):
                             finally:
                                 await stream.aclose()
                                 step['duration_ms']=round((perf_counter()-clock)*1000,2)
+                                step['statistics']=statistics(step['usage'],step['timings'])
+                                if turn.capture:
+                                    step['response']=snapshot({'content':content,'tool_calls':calls,'finish_reason':done},(token,key))
                             if done is None:
                                 raise ProviderError('Inference did not complete')
                             step['finish_reason']=done
@@ -161,7 +221,7 @@ def create_app(token=None, endpoint=None, model=None, transport=None):
                                 if done!='stop':
                                     raise ProviderError('Inference ended without a normal stop')
                                 t['state']='completed'
-                                yield event({'type':'done'})
+                                yield event({'type':'done','answer':content})
                                 return
                             if index==5 or len(seen)+len(calls)>12 or any(c['id'] in seen for c in calls):
                                 raise ProviderError('Tool execution bound or repeated call ID')
@@ -173,10 +233,12 @@ def create_app(token=None, endpoint=None, model=None, transport=None):
                             for call in calls:
                                 await asyncio.sleep(0)
                                 result=execute_call(call,turn.enabled_tools,sim)
-                                # Retain allowlisted tool name/status/timing only; never arbitrary IDs or arguments.
-                                step['tool_results'].append({'name':result['name'] if result['name'] in REGISTRY else 'unregistered', 'status':result['status'], 'duration_ms':result['duration_ms'], 'reason_code':result.get('reason_code')})
+                                entry=evidence_summary(result,REGISTRY)
+                                if turn.capture:
+                                    entry['detail']=snapshot(result,(token,key))
+                                step['tool_results'].append(entry)
                                 messages.append({'role':'tool','tool_call_id':call['id'],'content':json.dumps(result)})
-                                yield event({'type':'tool_result','result':result})
+                                yield event({'type':'tool_result','result':result,'call':call})
                         raise ProviderError('Agent step limit reached')
                 except (ProviderError,TimeoutError) as exc:
                     t['state']='failed'; t['error']=str(exc) if isinstance(exc,ProviderError) else 'Run timed out'
@@ -184,6 +246,7 @@ def create_app(token=None, endpoint=None, model=None, transport=None):
                 finally:
                     if t['state']=='running': t['state']='interrupted'
                     t['duration_ms']=round((perf_counter()-start)*1000,2)
+                    expiry[trace_id]=perf_counter()+30*60
         return StreamingResponse(run(),media_type='text/event-stream',headers={'X-Jarvis-Trace-ID':trace_id,'X-Accel-Buffering':'no'})
     return app
 
