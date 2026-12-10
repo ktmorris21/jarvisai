@@ -1,0 +1,191 @@
+"""Opt-in Sprint 1 development app. Existing Railway entry point unchanged."""
+import asyncio
+import hmac
+import json
+import os
+from collections import OrderedDict
+from contextlib import asynccontextmanager
+from pathlib import Path
+from time import perf_counter
+from urllib.parse import urlsplit
+from uuid import uuid4
+import httpx
+from fastapi import FastAPI, HTTPException, Request, Depends
+from fastapi.responses import HTMLResponse, StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field
+from typing import Literal
+from .sprint1_provider import OpenAICompatibleProvider, ProviderError
+from .sprint1_tools import REGISTRY, Simulator, execute_call, now
+
+ROOT = Path(__file__).resolve().parent
+
+
+class Turn(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    message: str = Field(min_length=1,max_length=12000)
+    enabled_tools: list[str] = Field(default_factory=list,max_length=5)
+    fault: Literal['none','timeout','unavailable','malformed'] = 'none'
+
+
+def create_app(token=None, endpoint=None, model=None, transport=None):
+    token = token if token is not None else os.getenv('JARVIS_OPERATOR_TOKEN','')
+    endpoint = endpoint or os.getenv('JARVIS_INFERENCE_BASE_URL','http://127.0.0.1:8081/v1')
+    model = model or os.getenv('JARVIS_MODEL','')
+    key = os.getenv('JARVIS_INFERENCE_API_KEY','')
+    url = urlsplit(endpoint)
+    if (not url.hostname or url.scheme not in ('http','https') or url.username is not None or url.password is not None
+            or url.query or url.fragment or not url.path.rstrip('/').endswith('/v1')
+            or (url.scheme == 'http' and url.hostname not in ('localhost','127.0.0.1','::1'))):
+        raise ValueError('Invalid inference endpoint; HTTPS required except loopback')
+    identity = (ROOT/'sprint1_identity.txt').read_text()
+    operations = (ROOT/'sprint1_operations.txt').read_text()
+    traces = OrderedDict()
+    gate = asyncio.Lock()
+
+    @asynccontextmanager
+    async def lifespan(app):
+        async with httpx.AsyncClient(base_url=endpoint.rstrip('/')+'/',
+                headers={'Authorization':f'Bearer {key}'} if key else {},
+                timeout=httpx.Timeout(30,connect=5),follow_redirects=False,transport=transport) as client:
+            app.state.provider = OpenAICompatibleProvider(client)
+            yield
+
+    app = FastAPI(docs_url=None,redoc_url=None,openapi_url=None,lifespan=lifespan)
+
+    @app.middleware('http')
+    async def security(request, call_next):
+        response = await call_next(request)
+        response.headers['Cache-Control'] = 'no-store'
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        response.headers['Referrer-Policy'] = 'no-referrer'
+        response.headers['Content-Security-Policy'] = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+        return response
+
+    def auth(request: Request):
+        supplied = request.headers.get('authorization','')
+        if not token or len(token) < 32 or not hmac.compare_digest(supplied.encode(),('Bearer '+token).encode()):
+            raise HTTPException(401,'Operator authentication required')
+        if request.headers.get('sec-fetch-site') == 'cross-site':
+            raise HTTPException(403,'Cross-site request rejected')
+
+    @app.get('/health')
+    def health():
+        return {'status':'ok','service':'jarvis-ai','phase':'sprint-1-development','body_control':False,'database':False}
+
+    @app.get('/',response_class=HTMLResponse)
+    def console():
+        return (ROOT/'sprint1_console.html').read_text()
+
+    @app.get('/console.js')
+    def javascript():
+        from fastapi.responses import Response
+        return Response((ROOT/'sprint1_console.js').read_text(),media_type='application/javascript')
+
+    @app.get('/api/status',dependencies=[Depends(auth)])
+    async def status():
+        try:
+            async with asyncio.timeout(6):
+                models = await app.state.provider.list_models()
+            readiness = 'ready' if model and model in models else 'configured_model_not_listed'
+        except (ProviderError,TimeoutError):
+            readiness = 'unavailable'
+        return {'inference':readiness,'model':model or None,'simulator':True,'armed':False,
+                'trace_count':len(traces),'persistence':'in-memory only'}
+
+    @app.get('/api/tools',dependencies=[Depends(auth)])
+    def tools():
+        return [v.definition(k) for k,v in REGISTRY.items()]
+
+    @app.get('/api/traces/{trace_id}',dependencies=[Depends(auth)])
+    def trace(trace_id:str):
+        if trace_id not in traces:
+            raise HTTPException(404,'Trace not retained')
+        return traces[trace_id]
+
+    @app.post('/api/chat',dependencies=[Depends(auth)])
+    async def chat(turn:Turn):
+        if not model:
+            raise HTTPException(503,'No operator-configured model')
+        if set(turn.enabled_tools)-REGISTRY.keys():
+            raise HTTPException(422,'Unknown tool')
+        if gate.locked():
+            raise HTTPException(429,'One active run allowed')
+        # No raw prompt, reasoning, credentials or model arguments are retained.
+        trace_id = uuid4().hex
+        async def run():
+            async with gate:
+                while len(traces)>=20:
+                    traces.popitem(last=False)
+                t = {'id':trace_id,'started_at':now(),'state':'running','steps':[],'model':model}
+                traces[trace_id]=t
+                start=perf_counter()
+                sim=Simulator(turn.fault)
+                messages=[{'role':'system','content':identity+'\n'+operations}, {'role':'user','content':turn.message}]
+                seen=set()
+                def event(data):
+                    return 'data: '+json.dumps({'trace_id':trace_id,**data},ensure_ascii=True)+'\n\n'
+                try:
+                    async with asyncio.timeout(120):
+                        for index in range(1,6):
+                            step={'step':index,'started_at':now(),'tool_results':[]}
+                            t['steps'].append(step)
+                            clock=perf_counter()
+                            payload={'model':model,'messages':messages,'stream':True,'n':1,
+                                     'temperature':0.7,'max_tokens':2048}
+                            if turn.enabled_tools:
+                                payload.update(tools=[REGISTRY[n].definition(n) for n in sorted(set(turn.enabled_tools))],tool_choice='auto')
+                            calls=[]; content=''; reasoning=''; done=None
+                            stream=app.state.provider.stream_chat(payload)
+                            try:
+                                async for e in stream:
+                                    if e['type']=='reasoning':
+                                        reasoning+=e['text']
+                                    elif e['type']=='content':
+                                        content+=e['text']
+                                        yield event(e)
+                                    elif e['type']=='tool_call':
+                                        calls.append(e['call'])
+                                    elif e['type']=='usage':
+                                        step['usage']=e['usage']
+                                    elif e['type']=='done':
+                                        done=e['finish_reason']
+                                    if len(content)+len(reasoning)>65536:
+                                        raise ProviderError('Output limit reached')
+                            finally:
+                                await stream.aclose()
+                                step['duration_ms']=round((perf_counter()-clock)*1000,2)
+                            if done is None:
+                                raise ProviderError('Inference did not complete')
+                            step['finish_reason']=done
+                            if not calls:
+                                if done!='stop':
+                                    raise ProviderError('Inference ended without a normal stop')
+                                t['state']='completed'
+                                yield event({'type':'done'})
+                                return
+                            if index==5 or len(seen)+len(calls)>12 or any(c['id'] in seen for c in calls):
+                                raise ProviderError('Tool execution bound or repeated call ID')
+                            seen.update(c['id'] for c in calls)
+                            assistant={'role':'assistant','content':content or None,'tool_calls':[{'id':c['id'],'type':'function','function':{'name':c['name'],'arguments':c['arguments']}} for c in calls]}
+                            if reasoning:
+                                assistant['reasoning_content']=reasoning
+                            messages.append(assistant)
+                            for call in calls:
+                                await asyncio.sleep(0)
+                                result=execute_call(call,turn.enabled_tools,sim)
+                                # Retain allowlisted tool name/status/timing only; never arbitrary IDs or arguments.
+                                step['tool_results'].append({'name':result['name'] if result['name'] in REGISTRY else 'unregistered', 'status':result['status'], 'duration_ms':result['duration_ms'], 'reason_code':result.get('reason_code')})
+                                messages.append({'role':'tool','tool_call_id':call['id'],'content':json.dumps(result)})
+                                yield event({'type':'tool_result','result':result})
+                        raise ProviderError('Agent step limit reached')
+                except (ProviderError,TimeoutError) as exc:
+                    t['state']='failed'; t['error']=str(exc) if isinstance(exc,ProviderError) else 'Run timed out'
+                    yield event({'type':'error','text':t['error']})
+                finally:
+                    if t['state']=='running': t['state']='interrupted'
+                    t['duration_ms']=round((perf_counter()-start)*1000,2)
+        return StreamingResponse(run(),media_type='text/event-stream',headers={'X-Jarvis-Trace-ID':trace_id,'X-Accel-Buffering':'no'})
+    return app
+
+
+app=create_app()
