@@ -166,3 +166,95 @@ def test_capture_redacts_configured_token_and_reasoning():
         assert TOKEN not in encoded and 'private chain' not in encoded
         assert 'password: abc' not in encoded
         assert t['state']=='completed'
+
+
+def sse_events(response):
+    return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')]
+
+
+def test_native_tool_history_and_body_continuity(tmp_path):
+    seen=[]
+    def handler(request):
+        p=json.loads(request.content)
+        seen.append(p)
+        messages=p['messages']
+        if messages[-1]['role']=='tool':
+            return httpx.Response(200,text=frame({'content':'Camera unavailable.'})+frame(finish='stop')+'data: [DONE]\n\n')
+        if messages[-1]['content']=='first':
+            call={'index':0,'id':'first-probe','type':'function','function':{'name':'get_sensor_health','arguments':'{"sensor":"camera"}'}}
+            return httpx.Response(200,text=frame({'reasoning_content':'temporary reasoning'})+
+                frame({'tool_calls':[call]})+frame(finish='tool_calls')+'data: [DONE]\n\n')
+        return httpx.Response(200,text=frame({'content':'Follow-up.'})+frame(finish='stop')+'data: [DONE]\n\n')
+    db=tmp_path/'sim.sqlite3'
+    with TestClient(create_app(token=TOKEN,model='test-model',transport=httpx.MockTransport(handler),event_db=db)) as c:
+        r=c.post('/api/chat',headers=HEADERS,json={'message':'first','fault':'timeout','enabled_tools':['get_sensor_health']})
+        events=sse_events(r)
+        done=events[-1]
+        assert done['type']=='done' and done['context_turns']==1
+        sid=done['conversation_id']
+        result=next(e['result'] for e in events if e['type']=='tool_result')
+        command_id=result['result']['last_command_id']
+        assert c.get('/api/status',headers=HEADERS).json()['last_command_id']==command_id
+        assert c.get('/api/status',headers=HEADERS).json()['persistence']=='sqlite'
+        r=c.post('/api/chat',headers=HEADERS,json={'message':'follow-up','conversation_id':sid,'fault':'timeout','capture':True})
+        assert sse_events(r)[-1]['context_turns']==2
+        previous=seen[-1]['messages'][1:-1]
+        assert [m['role'] for m in previous]==['user','assistant','tool','assistant']
+        assert previous[1]['tool_calls'][0]['id']==previous[2]['tool_call_id']=='first-probe'
+        assert json.loads(previous[2]['content'])['result']['last_command_id']==command_id
+        assert 'temporary reasoning' not in json.dumps(previous)
+        assert c.get('/api/status',headers=HEADERS).json()['last_command_id']==command_id
+        r=c.post('/api/chat',headers=HEADERS,json={'message':'new chat'})
+        assert sse_events(r)[-1]['conversation_id']!=sid
+        assert len(seen[-1]['messages'])==2
+        assert c.get('/api/status',headers=HEADERS).json()['last_command_id']==command_id
+        assert c.post('/api/chat',headers=HEADERS,json={'message':'bad','conversation_id':sid,'history':[{'user':'a','assistant':'b'}]}).status_code==422
+        assert c.post('/api/chat',headers=HEADERS,json={'message':'bad','conversation_id':'f'*32}).status_code==404
+        r=c.post('/api/chat',headers=HEADERS,json={'message':'change','fault':'unavailable'})
+        assert sse_events(r)[-1]['type']=='done'
+        new_id=c.get('/api/status',headers=HEADERS).json()['last_command_id']
+        assert new_id!=command_id
+    # New application instance: restore objective event data, not conversation text.
+    with TestClient(create_app(token=TOKEN,model='test-model',transport=httpx.MockTransport(handler),event_db=db)) as c:
+        status=c.get('/api/status',headers=HEADERS).json()
+        assert status['last_command_id']==new_id and status['fault']=='unavailable'
+        assert c.post('/api/chat',headers=HEADERS,json={'message':'old chat','conversation_id':sid}).status_code==404
+        simulator=c.app.state.simulator
+        assert simulator.store.get(command_id)['reason_code']=='SENSOR_TIMEOUT'
+        assert simulator.store.get(new_id)['reason_code']=='SENSOR_UNAVAILABLE'
+
+
+def test_conversation_bounds_keep_complete_tool_groups():
+    from harness.sprint1_conversations import Conversations
+    c=Conversations()
+    c.open('test')
+    for i in range(10):
+        group=[{'role':'user','content':str(i)},
+               {'role':'assistant','content':None,'tool_calls':[{'id':str(i),'type':'function','function':{'name':'probe','arguments':'{}'}}],'reasoning_content':'omit me'},
+               {'role':'tool','tool_call_id':str(i),'content':'{}'},
+               {'role':'assistant','content':'answer'}]
+        c.complete('test',group)
+    messages,count=c.context('test',{'role':'user','content':'next'})
+    assert count==8 and messages[0]['content']=='2'
+    assert all(m['role']=='user' for m in messages[::4])
+    assert 'omit me' not in json.dumps(messages)
+    assert c.complete('test',[{'role':'user','content':'x'*50000}])==(0,False)
+
+
+def test_event_store_retention_and_lookup():
+    from harness.sprint1_events import sqlite_store, MAX_EVENTS
+    from harness.sprint1_tools import TraceArgs
+    store=sqlite_store(':memory:')
+    try:
+        sim=Simulator(store=store)
+        oldest=sim.last_command
+        for i in range(MAX_EVENTS+1):
+            sim.apply_fault('timeout' if i%2==0 else 'none')
+        assert store.get(oldest) is None
+        assert len(store.recent(100))==20
+        assert sim.execute('get_command_trace',TraceArgs(command_id=oldest))['status']=='unknown'
+        last=sim.last_command
+        sim.apply_fault(sim.fault)
+        assert sim.last_command==last
+    finally:
+        store.close()
