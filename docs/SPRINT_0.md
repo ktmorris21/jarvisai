@@ -9,7 +9,7 @@ Status: in progress. 2026-12-10.
 - New health-only entry point harness.main replaces jarvis_core.main in railway.json. It deliberately does not import legacy Core, connect a database, run an agent, expose a device bridge or use inference. /health is the only route and identifies the phase. New deployment must be checked separately.
 - Inherited requirements and source are preserved for now; this is an incremental migration, not a claim that legacy dependencies are needed by the new harness.
 - Local isolated test: python -m pytest -q tests/test_isolation_entrypoint.py (1 passed using FastAPI 0.128.2 and httpx 0.28.1). Full inherited suite and live Pi not yet tested.
-- Pi clone isolation remains unverified. Do not boot with motor power enabled or allow the copied credentials to reach the original cloud.
+- See section 6 for the operator-demonstrated Pi baseline and remaining verification. Do not boot with motor power enabled or allow copied credentials to reach the original cloud.
 
 ## 1. Physical and network isolation first
 
@@ -61,10 +61,31 @@ Check the new deployment's commit, health, startup command and logs in the Jarvi
 
 - [x] Separate private GitHub repository and new Railway project/source verified.
 - [x] Health-only entry point committed (deployment verification separate).
-- [ ] New health-only Railway deployment verified.
+- [x] New Railway deployment reported SUCCESS; direct HTTP health query pending.
 - [ ] Clone motor cutoff and network quarantine confirmed.
-- [ ] Pi service/process/credential/remote inventory reviewed.
-- [ ] Legacy conflicting units and remote destinations isolated.
+- [x] Pi service/process/credential/remote inventory reviewed.
+- [x] Legacy conflicting units disabled and original environment files archived; physical cutoff and reboot verification tracked separately.
 - [ ] Maps and copied DB safely backed up; tracked runtime artifacts and sensitive history reviewed.
 - [ ] Separate database configuration verified when provisioned; no original credentials.
 - [ ] Original system independently unaffected, rollback documented and operator confirms Sprint 0 exit.
+
+## 6. Operator-demonstrated baseline — 2026-12-10
+
+Pi: hostname jarvis, Ubuntu 24.04.5 LTS aarch64, ROS Jazzy. Operator fast-forwarded cloned checkout to 7cbe870, tracking ktmorris21/jarvisai/main. No tracked changes reported; untracked local models/cache/voices retained. Legacy bridge, control, drive, Nav2, Agents voice, Realtime and legacy voice units disabled. No Jarvis timers or user-level units reported. Mapping and camera active and enabled. /cmd_vel absent at inspection (not proof of physical motor cutoff). Legacy bridge.env and voice.env archived in root-only directory; no active copies at original paths. Physical cutoff, network quarantine and reboot persistence are not independently verified.
+
+| Interface | Observed evidence |
+| --- | --- |
+| Lower LiDAR raw | /scan_lower_raw present; sllidar_lower process |
+| Lower LiDAR filtered | /scan_lower, approximately 10 Hz |
+| Upper LiDAR | /scan, NOT /scan_upper_raw; sllidar_upper sole publisher, 10.02 Hz, frame laser_upper |
+| RF2O | /odom_rf2o, one process and publisher, approximately 10 Hz; duplicate node name still observed, no competing odometry publisher established |
+| SLAM | /map, one slam_toolbox publisher, transient-local, metadata received: 93 x 135 cells, 0.05 m resolution (4.65 x 6.75 m rectangular extent; not mapped free area) |
+| TF | /tf and /tf_static present; dynamic transform accuracy/freshness not verified |
+| Camera | /run/jarvis-camera/camera.sock; status and capture succeeded; JPEG 1280 x 960, 120432 bytes, 5.332 s local capture; visual content not reviewed |
+| Motors | /cmd_vel absent, drive/Nav2 disabled; independent physical cutoff still requires confirmation |
+
+Both serial adapters enumerated. RF2O and SLAM subscribe to upper scan /scan. Mapping launch runs from the existing ROS workspace, not the cloud harness. Repeated RF2O Waiting for laser_scans warnings were interspersed with valid odometry output; retain as a known diagnostic observation. No ROS workspace modifications needed for this baseline. Do not rename /scan without coordinated migration. Camera latency is a Sprint 4 optimization candidate.
+
+Railway reports the new deployment 9181f6e1-cae0-454c-904c-58e0a23588de SUCCESS, 1/1 replicas, no warnings/pending work. No public domain; direct HTTP health response not independently queried. Isolated health-only unit test repeated locally: 1 passed in 0.30s (FastAPI 0.128.2, httpx 0.28.1). Full inherited suite not run.
+
+Current tree inventory: 39 tracked .pyc files and jarvis.db; no obvious other secret/database filenames from tree scan alone. This is not a content/history audit. Root ignore patterns added for local model/cache/voice artifacts and DB files; existing tracked database is deliberately retained until backup and handling confirmed. No history rewrite. Remaining work: verify physical isolation/rollback and original system separately, protect maps and database, assess sensitive history, and confirm separate DB configuration before using it. Sprint 0 remains in progress.

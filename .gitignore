@@ -34,3 +34,17 @@ logs/
 
 # Pi-local compiled camera worker (built against the local isolated libcamera)
 /clients/voice/camera_native
+
+# Pi-local model weights, voice assets and caches
+/cache/
+/models/
+/voices/
+/yolo26n.pt
+/yolo26n_ncnn_model/
+
+# Local databases (existing tracked legacy DB requires separate cleanup)
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
