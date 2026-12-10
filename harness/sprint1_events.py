@@ -100,9 +100,21 @@ class PostgresConnection:
 def postgres_store(dsn):
     # Optional dependency, explicitly configured separate database only.
     import psycopg
-    connection = psycopg.connect(dsn, connect_timeout=5, autocommit=True,
-                                 options="-c statement_timeout=3000 -c lock_timeout=2000")
+    # Fail closed before creating any tables if the configured database is not
+    # the dedicated Jarvis AI database. A matching name is not a substitute for
+    # the operator's separate project credentials and network boundary.
     try:
+        settings = psycopg.conninfo.conninfo_to_dict(dsn)
+        if settings.get("dbname") != "jarvisai":
+            raise ValueError("wrong database")
+        connection = psycopg.connect(
+            dsn, connect_timeout=5, autocommit=True, application_name="jarvisai-simulator",
+            options="-c statement_timeout=3000 -c lock_timeout=2000")
+    except (ValueError, psycopg.Error):
+        raise RuntimeError("Dedicated Jarvis AI PostgreSQL connection unavailable") from None
+    try:
+        if connection.execute("SELECT current_database()").fetchone()[0] != "jarvisai":
+            raise RuntimeError("Refusing to initialize a non-Jarvis-AI database")
         return SQLStore(PostgresConnection(connection), "postgresql", "%s")
     except Exception:
         connection.close()
