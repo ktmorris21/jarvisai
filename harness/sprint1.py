@@ -73,7 +73,7 @@ def create_app(token=None, endpoint=None, model=None, transport=None, event_db=N
             app.state.store_backend = store.backend
             async with httpx.AsyncClient(base_url=endpoint.rstrip('/')+'/',
                     headers={'Authorization':f'Bearer {key}'} if key else {},
-                    timeout=httpx.Timeout(30,connect=5),follow_redirects=False,transport=transport) as client:
+                    timeout=httpx.Timeout(30,connect=5),follow_redirects=False,trust_env=False,transport=transport) as client:
                 app.state.provider = OpenAICompatibleProvider(client)
                 yield
         finally:
