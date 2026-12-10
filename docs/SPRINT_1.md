@@ -1,6 +1,6 @@
 # Sprint 1 — Harness and inspector
 
-Status: core exit criteria demonstrated; closing database integration check pending (2026-12-10).
+Status: complete — local harness and private PostgreSQL adapter demonstrated (2026-12-10).
 
 ## Scope and provenance
 
@@ -195,11 +195,11 @@ no public TCP proxy, engine queried successfully. New service belongs only to
 Jarvis AI; original Jarvis unchanged. JARVIS_SIM_DATABASE_URL references the
 new Postgres service; redeploy skipped and live harness remains health-only.
 Postgres adapter now checks configured and actual database name before schema
-creation. Private one-shot adapter check staged, not yet approved/deployed.
+creation. Operator approved the private one-shot adapter check; it passed.
 It uses the exact committed adapter, verifies source hash, requires private
 Railway hostname and TLS, initializes one normal simulator baseline event if
 empty, checks readback after reconnection, and exits without restart. Local
-SQLite records are not migrated. PostgreSQL adapter validation remains open.
+SQLite records are not migrated. Railway deployment 1dac4955-88b7-4a90-9f99-3c9e8e14f997 logged PASS at 20:01:08 UTC and stopped normally. Database statistics independently confirmed one persisted row and two indexes on jarvis_sim_events_v1. The health-only app remains unchanged; the complete cloud inference harness is not deployed.
 
 Security review (local development scope): authenticated API, fixed tool
 registry with validated schemas, no arbitrary shell/SQL/device access, bounded
@@ -214,4 +214,4 @@ self-signed server certificate. Single-worker/synchronous DB design remains a
 development constraint. Sprint 0's legacy tracked-data/history review and
 physical isolation/rollback remain open. Do not expose or activate body control.
 
-Sprint 1 core roadmap exit demonstrated; close after PostgreSQL adapter check.
+Sprint 1 exit demonstrated and closed. Sprint 2 can begin on the development branch; Sprint 0 outstanding safeguards still gate physical integration. The stopped one-shot service can be removed after review; it has no volume or public domain.
