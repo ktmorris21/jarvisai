@@ -17,7 +17,7 @@ Approved direction: 2026-12-10. Read [ARCHITECTURE.md](ARCHITECTURE.md) and [ROA
 
 ## Isolation and development sequence
 
-- Operator copied repo and SD card; private repo and separate Railway service verified. Pi checkout migrated; legacy services disabled and environment files archived. See [Sprint 0 evidence](docs/SPRINT_0.md#6-operator-demonstrated-baseline--2026-12-10) for outstanding isolation checks. Confirm Pi remote, local changes, service units, credentials and target before pulling/deploying. Separate database, tokens and device IDs. Do not touch original Jarvis infrastructure or Reinsmith repo without explicit instruction.
+- Operator copied repo and SD card; separate repo and Railway service verified (repo visibility subsequently changed to public by operator decision). Pi checkout migrated; legacy services disabled and environment files archived. See [Sprint 0 evidence](docs/SPRINT_0.md#6-operator-demonstrated-baseline--2026-12-10) for outstanding isolation checks. Confirm Pi remote, local changes, service units, credentials and target before pulling/deploying. Separate database, tokens and device IDs. Do not touch original Jarvis infrastructure or Reinsmith repo without explicit instruction.
 - Current roadmap: 0 isolation; 1 harness/inspector; 2 Runpod; 3 body bridge/self-diagnostics; 4 visual/spatial perception; 5 voice; 6 locomotion; 7 memory; 8 autonomy; 9 experiments.
 - railway.json now starts the isolated health-only harness; inherited Pi systemd units still describe legacy app. A new Railway link alone is not safe isolation; do not arm motors or connect clone to original cloud credentials. Review tracked jarvis.db, bytecode, secrets/history; do not delete valuable data or rewrite history without authorization.
 - Prefer Reinsmith reuse: provider abstraction, stream/tool loop, tool registry, model templates, inspector, telemetry and state tools. It was local-first; authenticate cloud endpoints, adapt persistence to PostgreSQL, do not expose local launcher or raw inspector.
@@ -31,4 +31,4 @@ Inherited source paths: jarvis_core/ (legacy cloud), body_services/picar/ (hardw
 
 ## Immediate next work
 
-Sprint 0 baseline and isolation, then Sprint 1. This documentation update alone completes neither sprint. Keep motors disarmed. Update roadmap status only with demonstrated evidence.
+Sprint 1 local harness development has begun while Sprint 0 isolation checks remain open. See [Sprint 1 runbook](docs/SPRINT_1.md). Keep motors disarmed; do not connect the physical body or activate the new cloud entry point yet. Both source repositories are public by operator decision; keep secrets, runtime records and household data out of Git. Update roadmap status only with demonstrated evidence.
