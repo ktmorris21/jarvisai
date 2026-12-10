@@ -57,7 +57,7 @@ el('composer').onsubmit=async e=>{
   let prior=conversationHistory.slice(-8);while(prior.length&&size(message)+prior.reduce((n,h)=>n+size(h.user)+size(h.assistant),0)>48000)prior.shift();
   const controller=new AbortController();active=controller;traceId=null;el('send').disabled=true;el('new').disabled=true;el('stop').disabled=false;el('message').value='';el('progress').textContent='Running';
   addTurn('user').append(node('p',message));const assistant=addTurn('assistant');let answer=null,partial='',finalAnswer=null,terminal=false;
-  try{const r=await fetch('/api/chat',{method:'POST',headers:headers(),signal:controller.signal,body:JSON.stringify({message,conversationHistory:prior,capture:el('capture').checked,fault:el('fault').value,enabled_tools:[...el('tools').querySelectorAll('input:checked')].map(x=>x.value)})});
+  try{const r=await fetch('/api/chat',{method:'POST',headers:headers(),signal:controller.signal,body:JSON.stringify({message,history:prior,capture:el('capture').checked,fault:el('fault').value,enabled_tools:[...el('tools').querySelectorAll('input:checked')].map(x=>x.value)})});
     if(!r.ok)throw Error('HTTP '+r.status);traceId=r.headers.get('X-Jarvis-Trace-ID');
     const reader=r.body.getReader(),decoder=new TextDecoder();let buffer='';
     while(true){const {done,value}=await reader.read();if(done)break;buffer+=decoder.decode(value,{stream:true});let i;
