@@ -13,7 +13,7 @@ Voice interaction must precede locomotion. Self-diagnostics must be available ea
 | Sprint | Focus | Demonstration | Status |
 | --- | --- | --- | --- |
 | 0 | Isolation and baseline | New Pi clone and cloud environment isolated, motors disarmed | In progress |
-| 1 | Harness and inspector | Browser chat, simulated tools and trace inspection | In progress |
+| 1 | Harness and inspector | Browser chat, simulated tools and trace inspection | Complete (2026-12-10) |
 | 2 | Runpod inference | Start, use, stop and restore model without re-downloading weights | Planned |
 | 3 | Body bridge and self-diagnostics | Jarvis diagnoses real Pi/bridge/ROS health and injected faults | Planned |
 | 4 | Visual and spatial perception | Jarvis inspects real photographs and LiDAR maps | Planned |
