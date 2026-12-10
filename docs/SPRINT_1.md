@@ -1,6 +1,6 @@
 # Sprint 1 — Harness and inspector
 
-Status: in progress, first opt-in development increment (2026-12-10).
+Status: in progress; live simulator investigation demonstrated; inspector increment implemented (2026-12-10).
 
 ## Scope and provenance
 
@@ -19,7 +19,7 @@ private-repository assumption is superseded; its other open checks remain open.
 - OpenAI-compatible SSE provider, five-step/twelve-tool bounded agent loop,
   typed read-only simulated diagnostic tools and explicit fault fixtures.
 - Browser console, separate identity and operational prompt files, bounded
-  in-memory metadata traces (20).
+  in-memory traces (20), optional redacted content snapshots.
 
 ## Run locally on development PC
 
@@ -39,34 +39,83 @@ export JARVIS_MODEL='YOUR_EXACT_MODEL_ID'
 # Optional for protected inference:
 # read -rs JARVIS_INFERENCE_API_KEY; export JARVIS_INFERENCE_API_KEY
 printf 'Local operator token: %s\n' "$JARVIS_OPERATOR_TOKEN"
-python -m uvicorn harness.sprint1:app --host 127.0.0.1 --port 8000
+python -m uvicorn harness.sprint1:app --host 127.0.0.1 --port 8001
 ~~~
 
-Open http://127.0.0.1:8000; paste token, select Check inference, choose timeout
+Open http://127.0.0.1:8001; paste token, select Check inference, choose timeout
 and leave all tools enabled. Suggested first turn: "Investigate the simulated
 camera failure. Inspect robot status, sensor health, and command trace, then
 explain what is known and uncertain." Inspect the trace after the response.
-Do not share the operator token or private outputs. The browser sends independent
-single user turns, not persistent chat history.
+Do not share the operator token or private outputs. The browser retains up to eight completed user/final-assistant pairs, subject to a 48 KB UTF-8 input limit. This is not durable memory or token-aware context budgeting. New chat/reload clears browser context. Each turn starts a fresh simulator; prior observations are historical.
 
 ## Verification and limitations
 
 Six automated tests passed in local artifact environment on 2026-12-10
 (FastAPI 0.128.2, httpx 0.28.1, Pydantic 2.13.5). Committed source blob hashes
-were checked against the tested local files. No live inference, browser
-execution, full inherited suite, Railway deployment or Pi test performed.
+were checked against the tested local files. At this initial increment, no live inference, browser execution, full inherited suite, Railway deployment or Pi test had been performed. See the operator evidence below.
 Tests use synthetic SSE; tool support must be verified with the actual model.
 Timeout/unavailable/malformed fixtures represent simulated evidence, not a real
 sensor timeout or invalid wire response. Provider HTTP failure and truncated SSE
 are tested separately.
 
-Remaining Sprint 1 work: redacted exact request/normalized response inspector,
-inference and harness logs/readiness diagnostics, timestamps and latency metrics,
-persistent PostgreSQL state/event storage, prompt profiles/context budgeting,
-multi-turn chat, rate/request limits, cancellation and cloud hardening. The
+Remaining Sprint 1 work: live verification of the new console/inspector and fault cases,
+full inference and harness logs/readiness diagnostics, persistent PostgreSQL state/event storage,
+prompt profiles/token-aware context budgeting, request/rate limits, cancellation verification
+and cloud hardening. The
 single-worker local app is not a hardened public service. No physical connection
 or motion is authorized. Sprint 0 remains open until operator verifies physical
 isolation/rollback, backups, data hygiene and original-system separation.
 
 Rollback: stop the optional process. No change to existing Railway entry point,
 original Jarvis, Reinsmith, or Pi. No GPU rental needed.
+
+
+## Operator-demonstrated baseline — 2026-12-10
+
+LMDE desktop, Python 3.13: 7 tests passed (6 Sprint 1 plus isolation test),
+one non-blocking Starlette TestClient deprecation warning. Reinsmith UI on 8000,
+llama.cpp on 8081, Jarvis on 8001. Qwen3.6-35B-A3B-UD-Q4_K_M GGUF,
+configured context 16384. Live camera timeout investigation completed at
+17:56 UTC using the unprescribed prompt asking Jarvis to investigate its
+camera. Model chose sensor health, robot status, harness status and recent
+events, then obtained command trace by discovered ID before explaining
+the timeout. It correctly identified simulated/disarmed operation and lack
+of fresh sensor data, but speculated about additional causes despite the
+known injected fixture. Trace: 3 inference steps (3.485, 4.530, 7.599 s),
+5 tools (0.15 ms reported total), overall 15.614 s. These are observed
+harness timings, not pure GPU compute. No physical hardware accessed.
+No model support beyond this tested configuration is implied.
+
+## Inspector and transcript increment
+
+- Three-column responsive console with safe subset of Markdown (headings,
+  emphasis, code, lists; no executable HTML), collapsible tools, per-step
+  inspector, run selection and clear-completed controls.
+- Tool execution status distinct from observed sensor/operation status;
+  retain simulator command IDs, timestamps, reason codes.
+- Provider-reported usage and native llama.cpp timing fields normalized without
+  inventing unavailable token counts or rates. First output includes tool
+  fragments or reasoning arrival; first answer excludes them. No raw reasoning
+  text retained in inspector. Timing is backend-observed.
+- Metadata capture default; optional per-turn redacted structured request and
+  normalized response snapshots (not a raw SSE recording), at most 96 KiB
+  per snapshot. Known configured secrets and common credential patterns are
+  redacted, but arbitrary sensitive text cannot be reliably identified. Use
+  only non-sensitive prompts. No headers, raw reasoning or disk trace storage.
+  Up to 20 runs; completed runs expire after 30 minutes on next access, or
+  clear manually. Restart clears all traces.
+- Browser context holds successful final answers and user messages only.
+  Prior tool history is not replayed across turns; failed/interrupted turns
+  remain visible but are not sent. A fresh simulated instance is created each
+  turn. Context byte budget is not a guaranteed model token limit.
+- 10 Sprint 1 backend regression tests passed in isolated local artifact
+  environment (FastAPI 0.128.2, httpx 0.28.1, Pydantic 2.13.5). Tested backend,
+  provider, inspector, prompt and test source blob hashes matched the committed
+  versions. Browser rendering and live model behavior of this increment remain
+  operator verification items; prior 7-test result belongs to the initial
+  increment. No deployment, Pi or physical safety changes.
+
+Update locally: stop only Jarvis (Ctrl+C), fast-forward the existing
+sprint-1-harness checkout, run the regression suite, then restart the same
+Uvicorn command on port 8001. Reinsmith and its llama.cpp process remain
+running. Existing shell exports survive stopping Uvicorn.
