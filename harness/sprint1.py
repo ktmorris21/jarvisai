@@ -118,12 +118,12 @@ def create_app(token=None, endpoint=None, model=None, transport=None):
         return [v.definition(k) for k,v in REGISTRY.items()]
 
     @app.get('/api/traces',dependencies=[Depends(auth)])
-    def trace_list():
+    async def trace_list():
         prune()
         return [{k:t.get(k) for k in ('id','started_at','state','duration_ms','capture')} for t in reversed(list(traces.values()))]
 
     @app.delete('/api/traces',dependencies=[Depends(auth)])
-    def clear_traces():
+    async def clear_traces():
         for trace_id in list(traces):
             if traces[trace_id]['state'] != 'running':
                 del traces[trace_id]
@@ -131,7 +131,7 @@ def create_app(token=None, endpoint=None, model=None, transport=None):
         return {'status':'completed'}
 
     @app.get('/api/traces/{trace_id}',dependencies=[Depends(auth)])
-    def trace(trace_id:str):
+    async def trace(trace_id:str):
         prune()
         if trace_id not in traces:
             raise HTTPException(404,'Trace not retained')
@@ -187,7 +187,7 @@ def create_app(token=None, endpoint=None, model=None, transport=None):
                             stream=app.state.provider.stream_chat(payload)
                             try:
                                 async for e in stream:
-                                    if e['type'] in ('reasoning','content','tool_call') and step['first_output_ms'] is None:
+                                    if e['type'] in ('output_started','reasoning','content','tool_call') and step['first_output_ms'] is None:
                                         step['first_output_ms']=round((perf_counter()-clock)*1000,2)
                                     if e['type']=='reasoning':
                                         reasoning+=e['text']
@@ -246,7 +246,8 @@ def create_app(token=None, endpoint=None, model=None, transport=None):
                 finally:
                     if t['state']=='running': t['state']='interrupted'
                     t['duration_ms']=round((perf_counter()-start)*1000,2)
-                    expiry[trace_id]=perf_counter()+30*60
+                    if trace_id in traces:
+                        expiry[trace_id]=perf_counter()+30*60
         return StreamingResponse(run(),media_type='text/event-stream',headers={'X-Jarvis-Trace-ID':trace_id,'X-Accel-Buffering':'no'})
     return app
 
