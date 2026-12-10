@@ -175,6 +175,8 @@ def sse_events(response):
 def test_native_tool_history_and_body_continuity(tmp_path):
     seen=[]
     def handler(request):
+        if request.url.path.endswith('/models'):
+            return httpx.Response(200,json={'data':[{'id':'test-model'}]})
         p=json.loads(request.content)
         seen.append(p)
         messages=p['messages']
@@ -219,9 +221,15 @@ def test_native_tool_history_and_body_continuity(tmp_path):
         status=c.get('/api/status',headers=HEADERS).json()
         assert status['last_command_id']==new_id and status['fault']=='unavailable'
         assert c.post('/api/chat',headers=HEADERS,json={'message':'old chat','conversation_id':sid}).status_code==404
-        simulator=c.app.state.simulator
-        assert simulator.store.get(command_id)['reason_code']=='SENSOR_TIMEOUT'
-        assert simulator.store.get(new_id)['reason_code']=='SENSOR_UNAVAILABLE'
+    from harness.sprint1_events import sqlite_store
+    from harness.sprint1_tools import TraceArgs
+    store=sqlite_store(db)
+    try:
+        simulator=Simulator(store=store)
+        assert simulator.execute('get_command_trace',TraceArgs(command_id=command_id))['reason_code']=='SENSOR_TIMEOUT'
+        assert simulator.execute('get_command_trace',TraceArgs(command_id=new_id))['reason_code']=='SENSOR_UNAVAILABLE'
+    finally:
+        store.close()
 
 
 def test_conversation_bounds_keep_complete_tool_groups():
