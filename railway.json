@@ -1,7 +1,7 @@
 {
   "$schema": "https://railway.com/railway.schema.json",
   "deploy": {
-    "startCommand": "uvicorn harness.main:app --host 0.0.0.0 --port $PORT",
+    "startCommand": "uvicorn harness.main:app --host 0.0.0.0 --port $PORT --ws-max-size 4096 --ws-max-queue 4",
     "healthcheckPath": "/health",
     "healthcheckTimeout": 30,
     "restartPolicyType": "ON_FAILURE",

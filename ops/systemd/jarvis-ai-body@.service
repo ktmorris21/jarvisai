@@ -1,0 +1,25 @@
+[Unit]
+Description=Jarvis AI read-only physical body bridge (%i)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=%i
+WorkingDirectory=/home/%i/jarvis
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=/etc/jarvis-ai/body.env
+ExecStart=/home/%i/jarvis/.body-venv/bin/python -m body_services.picar.sprint3_bridge
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=read-only
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

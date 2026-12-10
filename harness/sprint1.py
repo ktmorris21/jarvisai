@@ -10,13 +10,15 @@ from time import perf_counter
 from urllib.parse import urlsplit
 from uuid import uuid4
 import httpx
-from fastapi import FastAPI, HTTPException, Request, Depends, Query
+from fastapi import FastAPI, HTTPException, Request, Depends, Query, WebSocket
 from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Literal
 from .sprint1_provider import OpenAICompatibleProvider, ProviderError, MAX_TOOL_CALLS_PER_TURN
 from .sprint2_memory import MemoryStore, DeleteMemory, MAX_RECORDS
 from .sprint1_tools import REGISTRY, Simulator, execute_call, now
+from .sprint3_bridge import configured_bridge
+from .sprint3_tools import BODY_TOOLS, execute_body_call
 from .sprint1_inspector import snapshot, statistics, evidence_summary
 from .sprint1_events import sqlite_store, postgres_store
 from .sprint1_conversations import Conversations, encoded_size
@@ -38,7 +40,7 @@ class Turn(BaseModel):
     conversation_id: str | None = Field(default=None,pattern=r'^[a-f0-9]{32}$')
     history: list[PreviousTurn] = Field(default_factory=list,max_length=8)
     capture: bool = False
-    enabled_tools: list[str] = Field(default_factory=list,max_length=len(REGISTRY))
+    enabled_tools: list[str] = Field(default_factory=list,max_length=len(REGISTRY)+len(BODY_TOOLS))
     fault: Literal['none','timeout','unavailable','malformed'] | None = None
     session_instructions: str = Field(default='', max_length=8000)
     session_system_prompt: str | None = Field(default=None, max_length=12000)
@@ -72,13 +74,15 @@ def create_app(token=None, endpoint=None, model=None, transport=None, event_db=N
                 traces.pop(trace_id, None)
                 expiry.pop(trace_id, None)
     gate = asyncio.Lock()
+    bridge = configured_bridge(token, key)
+    registry = {**REGISTRY, **BODY_TOOLS} if bridge.enabled else REGISTRY
 
     @asynccontextmanager
     async def lifespan(app):
         store = postgres_store(database_url) if database_url else sqlite_store(event_db)
         try:
             app.state.admin = AdminStore(store, identity, operations)
-            app.state.memory = MemoryStore(store, (token,key))
+            app.state.memory = MemoryStore(store, (token,key,bridge.token))
             app.state.simulator = Simulator(store=store, memory=app.state.memory)
             app.state.store_backend = store.backend
             async with httpx.AsyncClient(base_url=endpoint.rstrip('/')+'/',
@@ -106,6 +110,14 @@ def create_app(token=None, endpoint=None, model=None, transport=None, event_db=N
             raise HTTPException(401,'Operator authentication required')
         if request.headers.get('sec-fetch-site') == 'cross-site':
             raise HTTPException(403,'Cross-site request rejected')
+
+    @app.websocket('/body/v1')
+    async def body_socket(ws: WebSocket):
+        await bridge.serve(ws)
+
+    @app.get('/api/body/status', dependencies=[Depends(auth)])
+    async def body_status():
+        return await bridge.probe()
 
     @app.get('/health')
     def health():
@@ -142,10 +154,10 @@ def create_app(token=None, endpoint=None, model=None, transport=None, event_db=N
                 'trace_count':len(traces),'persistence':app.state.store_backend,
                 'fault':app.state.simulator.fault,'last_command_id':app.state.simulator.last_command,
                 'last_command_retained':retained,
-                'conversation_persistence':'bounded server memory'}
+                'conversation_persistence':'bounded server memory','physical_bridge':bridge.status()}
 
     def contains_secret(text):
-        return any(secret and len(secret) >= 16 and secret in text for secret in (token,key))
+        return any(secret and len(secret) >= 16 and secret in text for secret in (token,key,bridge.token))
 
     @app.get('/api/admin/profile', dependencies=[Depends(auth)])
     async def admin_profile():
@@ -213,7 +225,7 @@ def create_app(token=None, endpoint=None, model=None, transport=None, event_db=N
 
     @app.get('/api/tools',dependencies=[Depends(auth)])
     def tools():
-        return [v.definition(k) for k,v in REGISTRY.items()]
+        return [v.definition(k) for k,v in registry.items()]
 
     @app.get('/api/traces',dependencies=[Depends(auth)])
     async def trace_list():
@@ -241,7 +253,7 @@ def create_app(token=None, endpoint=None, model=None, transport=None, event_db=N
             raise HTTPException(503,'No operator-configured model')
         if any(contains_secret(text or "") for text in (turn.session_instructions, turn.session_system_prompt, turn.session_operational_instructions)):
             raise HTTPException(422,'Do not put credentials in instructions')
-        if set(turn.enabled_tools)-REGISTRY.keys():
+        if set(turn.enabled_tools)-registry.keys():
             raise HTTPException(422,'Unknown tool')
         if gate.locked():
             raise HTTPException(429,'One active run allowed')
@@ -285,6 +297,8 @@ def create_app(token=None, endpoint=None, model=None, transport=None, event_db=N
                 if turn.session_instructions:
                     persona += '\n\nSession instructions:\n'+turn.session_instructions
                 system = '\n\n'.join(text for text in (persona,operational) if text)
+                if bridge.enabled:
+                    system += '\n\nRuntime evidence boundary: get_body_status and get_bridge_status inspect the real read-only Pi connection. All legacy sensor and robot status tools are simulator-only. Never substitute simulation or last-known data for current physical evidence. No physical motion or service changes are available.'
                 previous_groups = conversations.context_groups(conversation_id,user_message)
                 previous = [m for group in previous_groups for m in group]
                 previous_count = len(previous_groups)
@@ -317,7 +331,7 @@ def create_app(token=None, endpoint=None, model=None, transport=None, event_db=N
                             payload={'model':model,'messages':messages,'stream':True,'n':1,
                                      'temperature':0.7,'max_tokens':output_limit}
                             if turn.enabled_tools:
-                                payload.update(tools=[REGISTRY[n].definition(n) for n in sorted(set(turn.enabled_tools))],tool_choice='auto')
+                                payload.update(tools=[registry[n].definition(n) for n in sorted(set(turn.enabled_tools))],tool_choice='auto')
                             # Evict complete historical exchanges, never a partial tool pair or current turn.
                             estimate = estimated_input_tokens(payload)
                             while previous_groups and estimate+output_limit > window:
@@ -333,7 +347,7 @@ def create_app(token=None, endpoint=None, model=None, transport=None, event_db=N
                             if encoded_size(payload) > 192000:
                                 raise ProviderError('Inference request exceeds byte limit')
                             if turn.capture:
-                                step['request']=snapshot(payload,(token,key))
+                                step['request']=snapshot(payload,(token,key,bridge.token))
                             calls=[]; content=''; reasoning=''; done=None
                             stream=app.state.provider.stream_chat(payload)
                             try:
@@ -385,10 +399,11 @@ def create_app(token=None, endpoint=None, model=None, transport=None, event_db=N
                             messages.append(assistant)
                             for call in calls:
                                 await asyncio.sleep(0)
-                                result=execute_call(call,turn.enabled_tools,sim)
-                                entry=evidence_summary(result,REGISTRY)
+                                result = (await execute_body_call(call,turn.enabled_tools,bridge)
+                                          if call['name'] in BODY_TOOLS else execute_call(call,turn.enabled_tools,sim))
+                                entry=evidence_summary(result,registry)
                                 if turn.capture:
-                                    entry['detail']=snapshot(result,(token,key))
+                                    entry['detail']=snapshot(result,(token,key,bridge.token))
                                 step['tool_results'].append(entry)
                                 messages.append({'role':'tool','tool_call_id':call['id'],'content':json.dumps(result)})
                                 yield event({'type':'tool_result','result':result,'call':call})
