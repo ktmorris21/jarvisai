@@ -12,7 +12,7 @@ Voice interaction must precede locomotion. Self-diagnostics must be available ea
 
 | Sprint | Focus | Demonstration | Status |
 | --- | --- | --- | --- |
-| 0 | Isolation and baseline | New Pi clone and cloud environment isolated, motors disarmed | Planned |
+| 0 | Isolation and baseline | New Pi clone and cloud environment isolated, motors disarmed | In progress |
 | 1 | Harness and inspector | Browser chat, simulated tools and trace inspection | Planned |
 | 2 | Runpod inference | Start, use, stop and restore model without re-downloading weights | Planned |
 | 3 | Body bridge and self-diagnostics | Jarvis diagnoses real Pi/bridge/ROS health and injected faults | Planned |
@@ -24,6 +24,8 @@ Voice interaction must precede locomotion. Self-diagnostics must be available ea
 | 9 | Embodied intelligence experiments | Repeatable model/prompt comparisons with physical observations | Planned |
 
 ### Sprint 0 — Project separation and baseline
+
+Live progress and operator procedure: [Sprint 0 isolation runbook](docs/SPRINT_0.md).
 
 - Confirm new repo, clone remote and current Pi commit; inspect dirty tree, installed service units, environment files, tokens and destinations without exposing credentials.
 - Operator is linking a new Railway project. Establish distinct service, database, secrets, device identity and deployment target; never use the original project's database or credentials.
