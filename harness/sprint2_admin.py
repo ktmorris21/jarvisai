@@ -17,6 +17,7 @@ class ProfileUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     revision: int = Field(ge=0)
     system_prompt: str = Field(max_length=12000)
+    operational_instructions: str = Field(max_length=12000)
     context_window: int = Field(ge=4096, le=RUNTIME_CONTEXT)
     max_output_tokens: int = Field(ge=128, le=4096)
 
@@ -52,11 +53,12 @@ def estimated_input_tokens(payload):
     return (len(raw) + 1) // 2 + 256
 
 class AdminStore:
-    def __init__(self, store, shipped_prompt):
+    def __init__(self, store, shipped_prompt, shipped_operations):
         self.store = store
         self.db = store.connection
         self.p = store.placeholder
-        self.default = {"system_prompt":shipped_prompt, "context_window":RUNTIME_CONTEXT,
+        self.default = {"system_prompt":shipped_prompt, "operational_instructions":shipped_operations,
+                        "context_window":RUNTIME_CONTEXT,
                         "max_output_tokens":DEFAULT_OUTPUT}
         with self.db:
             self.db.execute(f"""CREATE TABLE IF NOT EXISTS {PROFILE_TABLE} (
@@ -65,6 +67,18 @@ class AdminStore:
             self.db.execute(f"INSERT INTO {PROFILE_TABLE} (id,revision,profile,updated_at) "
                             f"VALUES (1,0,{self.p},{self.p}) ON CONFLICT (id) DO NOTHING",
                             (json.dumps(self.default), self.timestamp()))
+            # Upgrade existing profile JSON without replacing the operator's persona or budgets.
+            row = self.db.execute(f"SELECT revision,profile FROM {PROFILE_TABLE} WHERE id=1").fetchone()
+            data = json.loads(row[1])
+            if "operational_instructions" not in data:
+                data["operational_instructions"] = shipped_operations
+                ProfileUpdate(revision=row[0], **data)
+                cursor = self.db.execute(
+                    f"UPDATE {PROFILE_TABLE} SET revision=revision+1,profile={self.p},updated_at={self.p} "
+                    f"WHERE id=1 AND revision={self.p}", (json.dumps(data),self.timestamp(),row[0]))
+                if cursor.rowcount != 1:
+                    raise Conflict("Profile changed during migration")
+
 
     @staticmethod
     def timestamp():

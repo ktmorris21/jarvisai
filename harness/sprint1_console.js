@@ -47,7 +47,7 @@ async function refreshRuns(selected=traceId){
 function renderTrace(t){
   const target=el('trace');target.replaceChildren(node('p',t.state+' · '+(t.duration_ms==null?'Running':(t.duration_ms/1000).toFixed(2)+' s'),'metrics'));
   target.append(node('p',t.id,'muted'),node('p',t.capture?'Redacted content capture enabled':'Metadata only','muted'));
-  if(t.profile_revision!==undefined)target.append(node('p','Deployed profile revision '+t.profile_revision,'muted'));
+  if(t.profile_revision!==undefined)target.append(node('p','Deployed profile revision '+t.profile_revision+' · system: '+(t.system_prompt_source??'deployed')+' · operational: '+(t.operational_instructions_source??'deployed'),'muted'));
   for(const s of t.steps){const d=node('details');d.open=true;d.append(node('summary','Inference '+s.step+' · '+(s.duration_ms==null?'running':(s.duration_ms/1000).toFixed(2)+' s')+' · '+(s.finish_reason||'—')));
     const stats=s.statistics||{};
     d.append(node('p','First output: '+(s.first_output_ms??'unavailable')+' ms · first answer: '+(s.first_content_ms??'unavailable')+' ms','metrics'));
@@ -70,7 +70,7 @@ el('composer').onsubmit=async e=>{
   if(!sessionContext.checkValidity()||!sessionOutput.checkValidity()){el('progress').textContent='Invalid session token budget';return;}
   const controller=new AbortController();active=controller;traceId=null;el('send').disabled=true;el('new').disabled=true;el('stop').disabled=false;el('message').value='';el('progress').textContent='Running';
   addTurn('user').append(node('p',message));const assistant=addTurn('assistant');let answer=null,partial='',finalAnswer=null,terminal=false;
-  try{const r=await fetch('/api/chat',{method:'POST',headers:headers(),signal:controller.signal,body:JSON.stringify({message,conversation_id:conversationId,capture:el('capture').checked,fault:el('fault').value,session_instructions:el('session-instructions').value,context_window:sessionContext.value?Number(sessionContext.value):null,max_output_tokens:sessionOutput.value?Number(sessionOutput.value):null,enabled_tools:[...el('tools').querySelectorAll('input:checked')].map(x=>x.value)})});
+  try{const r=await fetch('/api/chat',{method:'POST',headers:headers(),signal:controller.signal,body:JSON.stringify({message,conversation_id:conversationId,capture:el('capture').checked,fault:el('fault').value,session_system_prompt:el('override-system').checked?el('session-system').value:null,session_operational_instructions:el('override-operations').checked?el('session-operations').value:null,context_window:sessionContext.value?Number(sessionContext.value):null,max_output_tokens:sessionOutput.value?Number(sessionOutput.value):null,enabled_tools:[...el('tools').querySelectorAll('input:checked')].map(x=>x.value)})});
     if(!r.ok){if(r.status===404)throw Error('Conversation expired or server restarted. Select New chat.');throw Error('HTTP '+r.status);}traceId=r.headers.get('X-Jarvis-Trace-ID');
     const reader=r.body.getReader(),decoder=new TextDecoder();let buffer='';
     while(true){const {done,value}=await reader.read();if(done)break;buffer+=decoder.decode(value,{stream:true});let i;
@@ -99,7 +99,7 @@ function adminMessage(message,failed=false){
   el('admin-status').className=failed?'err':'muted';
 }
 function adminControls(){
-  for(const id of ['default-prompt','default-context','default-output','profile-save','profile-reset'])
+  for(const id of ['default-prompt','default-operations','default-context','default-output','profile-save','profile-reset'])
     el(id).disabled=adminBusy||!profileData;
   for(const id of ['admin-refresh','db-refresh'])el(id).disabled=adminBusy;
   const count=eventPage?.count||0, offset=eventPage?.offset||0;
@@ -116,6 +116,7 @@ async function withAdmin(work){
 }
 function fillProfile(p){
   el('default-prompt').value=p.system_prompt;
+  el('default-operations').value=p.operational_instructions;
   el('default-context').value=p.context_window;
   el('default-output').value=p.max_output_tokens;
 }
@@ -129,7 +130,6 @@ async function loadProfile(fill=true){
   }
   profileData=d;
   fillProfile(d.profile);
-  el('fixed-instructions').textContent=d.fixed_instructions;
   el('profile-meta').textContent=d.backend+' · revision '+d.profile.revision+' · updated '+d.profile.updated_at;
   el('session-context').placeholder='Default: '+d.profile.context_window;
   el('session-output').placeholder='Default: '+d.profile.max_output_tokens;
@@ -169,7 +169,7 @@ el('profile-save').onclick=()=>withAdmin(async()=>{
   const ctx=el('default-context'),out=el('default-output');
   if(!profileData||!ctx.value||!out.value||!ctx.checkValidity()||!out.checkValidity())throw Error('Enter a valid context and output budget.');
   const result=await api('/api/admin/profile','POST',{revision:profileData.profile.revision,
-    system_prompt:el('default-prompt').value,context_window:Number(ctx.value),max_output_tokens:Number(out.value)});
+    system_prompt:el('default-prompt').value,operational_instructions:el('default-operations').value,context_window:Number(ctx.value),max_output_tokens:Number(out.value)});
   profileData.profile=result;await loadProfile();adminMessage('Saved deployed profile revision '+result.revision+'.');
 });
 el('db-refresh').onclick=()=>withAdmin(async()=>{await loadEvents(eventPage?.offset||0);adminMessage('Records refreshed.');});
@@ -192,7 +192,12 @@ el('db-delete-all').onclick=()=>withAdmin(async()=>{
 el('token').addEventListener('input',()=>{
   // A changed token invalidates previously loaded privileged data.
   profileData=null;eventPage=null;el('default-prompt').value='';el('default-context').value='';el('default-output').value='';
-  el('fixed-instructions').textContent='Not loaded.';el('profile-meta').textContent='Not loaded.';
+  el('default-operations').value='';el('profile-meta').textContent='Not loaded.';
   el('db-rows').replaceChildren();el('db-meta').textContent='Not loaded.';el('db-page').textContent='No records loaded';
   el('db-select-page').checked=false;adminControls();
 });
+
+// Explicit replacement controls; an empty checked override is intentional.
+for(const [check,field] of [['override-system','session-system'],['override-operations','session-operations']]){
+  el(check).onchange=()=>{el(field).disabled=!el(check).checked;};
+}

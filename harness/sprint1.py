@@ -40,6 +40,8 @@ class Turn(BaseModel):
     enabled_tools: list[str] = Field(default_factory=list,max_length=5)
     fault: Literal['none','timeout','unavailable','malformed'] | None = None
     session_instructions: str = Field(default='', max_length=8000)
+    session_system_prompt: str | None = Field(default=None, max_length=12000)
+    session_operational_instructions: str | None = Field(default=None, max_length=12000)
     context_window: int | None = Field(default=None, ge=4096, le=RUNTIME_CONTEXT)
     max_output_tokens: int | None = Field(default=None, ge=128, le=4096)
 
@@ -74,7 +76,7 @@ def create_app(token=None, endpoint=None, model=None, transport=None, event_db=N
     async def lifespan(app):
         store = postgres_store(database_url) if database_url else sqlite_store(event_db)
         try:
-            app.state.admin = AdminStore(store, identity)
+            app.state.admin = AdminStore(store, identity, operations)
             app.state.simulator = Simulator(store=store)
             app.state.store_backend = store.backend
             async with httpx.AsyncClient(base_url=endpoint.rstrip('/')+'/',
@@ -147,14 +149,14 @@ def create_app(token=None, endpoint=None, model=None, transport=None, event_db=N
     async def admin_profile():
         try:
             return {"profile":app.state.admin.profile(), "shipped_defaults":app.state.admin.default,
-                    "runtime_context":RUNTIME_CONTEXT, "fixed_instructions":operations,
+                    "runtime_context":RUNTIME_CONTEXT,
                     "backend":app.state.store_backend}
         except Exception:
             raise HTTPException(503, "Configuration unavailable") from None
 
     @app.post('/api/admin/profile', dependencies=[Depends(auth)])
     async def admin_save_profile(update: ProfileUpdate):
-        if contains_secret(update.system_prompt):
+        if any(contains_secret(text) for text in (update.system_prompt, update.operational_instructions)):
             raise HTTPException(422, "Do not store credentials in prompts")
         if gate.locked():
             raise HTTPException(409, "Finish or stop the active chat first")
@@ -215,7 +217,7 @@ def create_app(token=None, endpoint=None, model=None, transport=None, event_db=N
     async def chat(turn:Turn):
         if not model:
             raise HTTPException(503,'No operator-configured model')
-        if contains_secret(turn.session_instructions):
+        if any(contains_secret(text or "") for text in (turn.session_instructions, turn.session_system_prompt, turn.session_operational_instructions)):
             raise HTTPException(422,'Do not put credentials in instructions')
         if set(turn.enabled_tools)-REGISTRY.keys():
             raise HTTPException(422,'Unknown tool')
@@ -255,15 +257,19 @@ def create_app(token=None, endpoint=None, model=None, transport=None, event_db=N
                 if window-output_limit < 512:
                     yield 'data: '+json.dumps({'type':'error','text':'Context budget must reserve at least 512 input tokens'})+'\n\n'
                     return
-                system = profile['system_prompt']
+                persona = profile['system_prompt'] if turn.session_system_prompt is None else turn.session_system_prompt
+                operational = profile['operational_instructions'] if turn.session_operational_instructions is None else turn.session_operational_instructions
+                # Legacy additive field remains supported for older clients only.
                 if turn.session_instructions:
-                    system += '\n\nSession instructions:\n'+turn.session_instructions
-                system += '\n'+operations
+                    persona += '\n\nSession instructions:\n'+turn.session_instructions
+                system = '\n\n'.join(text for text in (persona,operational) if text)
                 previous_groups = conversations.context_groups(conversation_id,user_message)
                 previous = [m for group in previous_groups for m in group]
                 previous_count = len(previous_groups)
                 sim = app.state.simulator
-                t = {'id':trace_id,'started_at':now(),'state':'running','steps':[],'model':model,'capture':turn.capture,'retention_minutes':30,'fault':sim.fault,'conversation_id':conversation_id,'context_turns':previous_count,'context_window':window,'profile_revision':profile['revision'],'max_output_tokens':output_limit}
+                t = {'id':trace_id,'started_at':now(),'state':'running','steps':[],'model':model,'capture':turn.capture,'retention_minutes':30,'fault':sim.fault,'conversation_id':conversation_id,'context_turns':previous_count,'context_window':window,'profile_revision':profile['revision'],'max_output_tokens':output_limit,
+                     'system_prompt_source':'deployed' if turn.session_system_prompt is None else 'session',
+                     'operational_instructions_source':'deployed' if turn.session_operational_instructions is None else 'session'}
                 traces[trace_id]=t
                 start=perf_counter()
                 messages=[{'role':'system','content':system},*previous,user_message]
