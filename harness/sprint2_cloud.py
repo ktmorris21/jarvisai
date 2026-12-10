@@ -54,7 +54,7 @@ class OperatorIngress:
                 return await reject(400, "Invalid content length")
         if scope["method"] != "POST":
             return await self.app(scope, receive, send)
-        if path != "/api/chat":
+        if path not in ("/api/chat", "/api/admin/profile", "/api/admin/events/delete"):
             return await reject(405, "Method not allowed")
         if not any(v.split(b";", 1)[0].strip().lower() == b"application/json"
                    for v in values(b"content-type")):

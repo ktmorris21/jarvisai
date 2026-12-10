@@ -2,8 +2,18 @@
 const el=id=>document.getElementById(id);
 let active=null, traceId=null, conversationId=null, contextTurns=0;
 const headers=()=>({Authorization:'Bearer '+el('token').value,'Content-Type':'application/json'});
-async function api(path,method='GET'){
-  const r=await fetch(path,{method,headers:headers()});if(!r.ok)throw Error('HTTP '+r.status);return r.json();
+async function api(path,method='GET',body){
+  const sentToken=el('token').value;
+  const opts={method,headers:headers()};
+  if(body!==undefined)opts.body=JSON.stringify(body);
+  const r=await fetch(path,opts);
+  if(sentToken!==el('token').value)throw Error('Operator token changed; refresh.');
+  if(!r.ok){
+    let message='HTTP '+r.status;
+    try{const problem=await r.json();if(typeof problem.detail==='string')message+=' · '+problem.detail;}catch(_){}
+    throw Error(message);
+  }
+  return r.json();
 }
 function node(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;}
 const json=v=>JSON.stringify(v,null,2);
@@ -37,10 +47,12 @@ async function refreshRuns(selected=traceId){
 function renderTrace(t){
   const target=el('trace');target.replaceChildren(node('p',t.state+' · '+(t.duration_ms==null?'Running':(t.duration_ms/1000).toFixed(2)+' s'),'metrics'));
   target.append(node('p',t.id,'muted'),node('p',t.capture?'Redacted content capture enabled':'Metadata only','muted'));
+  if(t.profile_revision!==undefined)target.append(node('p','Deployed profile revision '+t.profile_revision,'muted'));
   for(const s of t.steps){const d=node('details');d.open=true;d.append(node('summary','Inference '+s.step+' · '+(s.duration_ms==null?'running':(s.duration_ms/1000).toFixed(2)+' s')+' · '+(s.finish_reason||'—')));
     const stats=s.statistics||{};
     d.append(node('p','First output: '+(s.first_output_ms??'unavailable')+' ms · first answer: '+(s.first_content_ms??'unavailable')+' ms','metrics'));
     d.append(node('p','Input: '+(stats.prompt_tokens??'—')+' · output: '+(stats.completion_tokens??'—')+' tokens · '+(stats.generation_tokens_per_second??'—')+' tok/s','metrics'));
+    if(s.context_window)d.append(node('p','Context: '+s.context_window+' · estimated input: '+s.estimated_input_tokens+' · output reserve: '+s.max_output_tokens+' · prior turns: '+s.context_turns,'metrics'));
     for(const tool of s.tool_results||[])d.append(detail(tool.name+' · '+tool.status+(tool.observed_status?' → '+tool.observed_status:'')+(tool.observed_reason_code?' / '+tool.observed_reason_code:''),tool));
     if(s.request)d.append(detail('Upstream request (redacted)',s.request));if(s.response)d.append(detail('Normalized response (redacted)',s.response));
     d.append(detail('Telemetry',{http_status:s.http_status,usage:s.usage,timings:s.timings,statistics:s.statistics}));target.append(d);
@@ -48,15 +60,17 @@ function renderTrace(t){
 }
 async function inspect(id){if(!id)return;traceId=id;try{renderTrace(await api('/api/traces/'+id));}catch(e){el('trace').textContent=e.message;}}
 el('status').onclick=async()=>{try{const status=await api('/api/status');el('health').textContent=json(status);el('fault').value=status.fault;const tools=await api('/api/tools');el('tools').replaceChildren();
-  for(const t of tools){const label=node('label',undefined,'check'),cb=node('input');cb.type='checkbox';cb.value=t.function.name;cb.checked=true;label.append(cb,document.createTextNode(t.function.name));el('tools').append(label);}await refreshRuns();}catch(e){el('health').textContent=e.message;}};
+  for(const t of tools){const label=node('label',undefined,'check'),cb=node('input');cb.type='checkbox';cb.value=t.function.name;cb.checked=true;label.append(cb,document.createTextNode(t.function.name));el('tools').append(label);}await refreshRuns();await loadProfile(false);}catch(e){el('health').textContent=e.message;}};
 el('new').onclick=()=>{if(active)return;conversationId=null;contextTurns=0;el('transcript').replaceChildren(node('p','New chat. Simulator and diagnostic event history remain unchanged.','muted'));updateContext();};
 el('composer').onsubmit=async e=>{
   e.preventDefault();if(active)return;const message=el('message').value.trim();if(!message)return;
   const encoder=new TextEncoder(),size=s=>encoder.encode(s).length;
   if(size(message)>48000){el('progress').textContent='Message too large';return;}
+  const sessionContext=el('session-context'),sessionOutput=el('session-output');
+  if(!sessionContext.checkValidity()||!sessionOutput.checkValidity()){el('progress').textContent='Invalid session token budget';return;}
   const controller=new AbortController();active=controller;traceId=null;el('send').disabled=true;el('new').disabled=true;el('stop').disabled=false;el('message').value='';el('progress').textContent='Running';
   addTurn('user').append(node('p',message));const assistant=addTurn('assistant');let answer=null,partial='',finalAnswer=null,terminal=false;
-  try{const r=await fetch('/api/chat',{method:'POST',headers:headers(),signal:controller.signal,body:JSON.stringify({message,conversation_id:conversationId,capture:el('capture').checked,fault:el('fault').value,enabled_tools:[...el('tools').querySelectorAll('input:checked')].map(x=>x.value)})});
+  try{const r=await fetch('/api/chat',{method:'POST',headers:headers(),signal:controller.signal,body:JSON.stringify({message,conversation_id:conversationId,capture:el('capture').checked,fault:el('fault').value,session_instructions:el('session-instructions').value,context_window:sessionContext.value?Number(sessionContext.value):null,max_output_tokens:sessionOutput.value?Number(sessionOutput.value):null,enabled_tools:[...el('tools').querySelectorAll('input:checked')].map(x=>x.value)})});
     if(!r.ok){if(r.status===404)throw Error('Conversation expired or server restarted. Select New chat.');throw Error('HTTP '+r.status);}traceId=r.headers.get('X-Jarvis-Trace-ID');
     const reader=r.body.getReader(),decoder=new TextDecoder();let buffer='';
     while(true){const {done,value}=await reader.read();if(done)break;buffer+=decoder.decode(value,{stream:true});let i;
@@ -77,3 +91,108 @@ el('stop').onclick=()=>active?.abort();
 el('inspect').onclick=async()=>{try{await refreshRuns();await inspect(el('runs').value||traceId);}catch(e){el('trace').textContent=e.message;}};
 el('runs').onchange=()=>inspect(el('runs').value);
 el('clear').onclick=async()=>{try{await api('/api/traces','DELETE');traceId=null;await refreshRuns(null);el('trace').replaceChildren(node('p','Completed traces cleared.','muted'));}catch(e){el('trace').textContent=e.message;}};
+
+let profileData=null, eventPage=null, adminBusy=false;
+const pageSize=50;
+function adminMessage(message,failed=false){
+  el('admin-status').textContent=message;
+  el('admin-status').className=failed?'err':'muted';
+}
+function adminControls(){
+  for(const id of ['default-prompt','default-context','default-output','profile-save','profile-reset'])
+    el(id).disabled=adminBusy||!profileData;
+  for(const id of ['admin-refresh','db-refresh'])el(id).disabled=adminBusy;
+  const count=eventPage?.count||0, offset=eventPage?.offset||0;
+  el('db-prev').disabled=adminBusy||!eventPage||offset===0;
+  el('db-next').disabled=adminBusy||!eventPage||offset+pageSize>=count;
+  el('db-delete-selected').disabled=adminBusy||!eventPage||!el('db-rows').querySelector('input:checked');
+  el('db-delete-all').disabled=adminBusy||!count;
+}
+async function withAdmin(work){
+  if(adminBusy)return;
+  adminBusy=true;adminControls();
+  try{await work();}catch(e){adminMessage(e.message,true);}
+  finally{adminBusy=false;adminControls();}
+}
+function fillProfile(p){
+  el('default-prompt').value=p.system_prompt;
+  el('default-context').value=p.context_window;
+  el('default-output').value=p.max_output_tokens;
+}
+async function loadProfile(fill=true){
+  const d=await api('/api/admin/profile');
+  // Do not discard unsaved editor text when checking inference.
+  if(!fill){
+    el('session-context').placeholder='Default: '+d.profile.context_window;
+    el('session-output').placeholder='Default: '+d.profile.max_output_tokens;
+    return;
+  }
+  profileData=d;
+  fillProfile(d.profile);
+  el('fixed-instructions').textContent=d.fixed_instructions;
+  el('profile-meta').textContent=d.backend+' · revision '+d.profile.revision+' · updated '+d.profile.updated_at;
+  el('session-context').placeholder='Default: '+d.profile.context_window;
+  el('session-output').placeholder='Default: '+d.profile.max_output_tokens;
+  adminControls();
+}
+async function loadEvents(offset=0){
+  let d=await api('/api/admin/events?limit='+pageSize+'&offset='+offset);
+  if(offset&&offset>=d.count)d=await api('/api/admin/events?limit='+pageSize+'&offset='+Math.max(0,Math.floor((d.count-1)/pageSize)*pageSize));
+  eventPage=d;
+  el('db-meta').textContent=d.backend+' · '+d.table+' · '+d.count+' stored records';
+  el('db-page').textContent=d.count?(d.offset+1)+'–'+Math.min(d.offset+d.limit,d.count)+' of '+d.count:'No stored events';
+  el('db-select-page').checked=false;
+  const rows=el('db-rows');rows.replaceChildren();
+  for(const item of d.items){
+    const row=node('tr'), cell=node('td'), cb=node('input');
+    cb.type='checkbox';cb.value=item.command_id;cb.setAttribute('aria-label','Select event '+item.command_id);
+    cb.onchange=()=>{el('db-select-page').checked=Array.from(rows.querySelectorAll('input')).every(x=>x.checked);adminControls();};
+    cell.append(cb);row.append(cell);
+    for(const field of ['timestamp','operation','status','reason_code','fault','source','command_id'])row.append(node('td',String(item[field]??'')));
+    rows.append(row);
+  }
+  adminControls();
+}
+async function refreshAdmin(){
+  await withAdmin(async()=>{await loadProfile();await loadEvents();adminMessage('Administration loaded.');});
+}
+function showAdmin(visible){
+  el('chat-panel').hidden=visible;el('inspector-panel').hidden=visible;el('admin-panel').hidden=!visible;
+  el('view-chat').setAttribute('aria-pressed',String(!visible));el('view-admin').setAttribute('aria-pressed',String(visible));
+  if(visible&&!profileData&&el('token').value)refreshAdmin();
+}
+el('view-chat').onclick=()=>showAdmin(false);
+el('view-admin').onclick=()=>showAdmin(true);
+el('admin-refresh').onclick=refreshAdmin;
+el('profile-reset').onclick=()=>{if(profileData){fillProfile(profileData.shipped_defaults);adminMessage('Shipped defaults loaded into editor. Save to deploy.');}};
+el('profile-save').onclick=()=>withAdmin(async()=>{
+  const ctx=el('default-context'),out=el('default-output');
+  if(!profileData||!ctx.value||!out.value||!ctx.checkValidity()||!out.checkValidity())throw Error('Enter a valid context and output budget.');
+  const result=await api('/api/admin/profile','POST',{revision:profileData.profile.revision,
+    system_prompt:el('default-prompt').value,context_window:Number(ctx.value),max_output_tokens:Number(out.value)});
+  profileData.profile=result;await loadProfile();adminMessage('Saved deployed profile revision '+result.revision+'.');
+});
+el('db-refresh').onclick=()=>withAdmin(async()=>{await loadEvents(eventPage?.offset||0);adminMessage('Records refreshed.');});
+el('db-prev').onclick=()=>withAdmin(()=>loadEvents(Math.max(0,eventPage.offset-pageSize)));
+el('db-next').onclick=()=>withAdmin(()=>loadEvents(eventPage.offset+pageSize));
+el('db-select-page').onchange=()=>{for(const cb of el('db-rows').querySelectorAll('input'))cb.checked=el('db-select-page').checked;adminControls();};
+el('db-delete-selected').onclick=()=>withAdmin(async()=>{
+  const ids=Array.from(el('db-rows').querySelectorAll('input:checked'),x=>x.value);
+  if(!ids.length||!window.confirm('Permanently delete '+ids.length+' selected diagnostic events?'))return;
+  const result=await api('/api/admin/events/delete','POST',{mode:'selected',ids,confirm:'DELETE SELECTED'});
+  await loadEvents(eventPage.offset);adminMessage('Deleted '+result.deleted+' events.');
+});
+el('db-delete-all').onclick=()=>withAdmin(async()=>{
+  if(!eventPage?.count)return;
+  const confirmation=window.prompt('Permanently delete all '+eventPage.count+' diagnostic event rows? Type DELETE ALL to confirm.');
+  if(confirmation!=='DELETE ALL')return;
+  const result=await api('/api/admin/events/delete','POST',{mode:'all',snapshot:eventPage.snapshot,confirm:confirmation});
+  await loadEvents(0);adminMessage('Deleted '+result.deleted+' events.');
+});
+el('token').addEventListener('input',()=>{
+  // A changed token invalidates previously loaded privileged data.
+  profileData=null;eventPage=null;el('default-prompt').value='';el('default-context').value='';el('default-output').value='';
+  el('fixed-instructions').textContent='Not loaded.';el('profile-meta').textContent='Not loaded.';
+  el('db-rows').replaceChildren();el('db-meta').textContent='Not loaded.';el('db-page').textContent='No records loaded';
+  el('db-select-page').checked=false;adminControls();
+});

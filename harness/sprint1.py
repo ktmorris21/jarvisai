@@ -10,7 +10,7 @@ from time import perf_counter
 from urllib.parse import urlsplit
 from uuid import uuid4
 import httpx
-from fastapi import FastAPI, HTTPException, Request, Depends
+from fastapi import FastAPI, HTTPException, Request, Depends, Query
 from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Literal
@@ -19,6 +19,8 @@ from .sprint1_tools import REGISTRY, Simulator, execute_call, now
 from .sprint1_inspector import snapshot, statistics, evidence_summary
 from .sprint1_events import sqlite_store, postgres_store
 from .sprint1_conversations import Conversations, encoded_size
+from .sprint2_admin import (AdminStore, ProfileUpdate, DeleteEvents, Conflict, RUNTIME_CONTEXT,
+                            estimated_input_tokens)
 
 ROOT = Path(__file__).resolve().parent
 
@@ -37,6 +39,9 @@ class Turn(BaseModel):
     capture: bool = False
     enabled_tools: list[str] = Field(default_factory=list,max_length=5)
     fault: Literal['none','timeout','unavailable','malformed'] | None = None
+    session_instructions: str = Field(default='', max_length=8000)
+    context_window: int | None = Field(default=None, ge=4096, le=RUNTIME_CONTEXT)
+    max_output_tokens: int | None = Field(default=None, ge=128, le=4096)
 
 
 def create_app(token=None, endpoint=None, model=None, transport=None, event_db=None, database_url=None):
@@ -69,6 +74,7 @@ def create_app(token=None, endpoint=None, model=None, transport=None, event_db=N
     async def lifespan(app):
         store = postgres_store(database_url) if database_url else sqlite_store(event_db)
         try:
+            app.state.admin = AdminStore(store, identity)
             app.state.simulator = Simulator(store=store)
             app.state.store_backend = store.backend
             async with httpx.AsyncClient(base_url=endpoint.rstrip('/')+'/',
@@ -124,10 +130,62 @@ def create_app(token=None, endpoint=None, model=None, transport=None, event_db=N
         except (ProviderError,TimeoutError):
             readiness = 'unavailable'
         prune()
+        try:
+            retained = app.state.simulator.last_command_retained
+        except Exception:
+            retained = None
         return {'inference':readiness,'model':model or None,'simulator':True,'armed':False,
                 'trace_count':len(traces),'persistence':app.state.store_backend,
                 'fault':app.state.simulator.fault,'last_command_id':app.state.simulator.last_command,
+                'last_command_retained':retained,
                 'conversation_persistence':'bounded server memory'}
+
+    def contains_secret(text):
+        return any(secret and len(secret) >= 16 and secret in text for secret in (token,key))
+
+    @app.get('/api/admin/profile', dependencies=[Depends(auth)])
+    async def admin_profile():
+        try:
+            return {"profile":app.state.admin.profile(), "shipped_defaults":app.state.admin.default,
+                    "runtime_context":RUNTIME_CONTEXT, "fixed_instructions":operations,
+                    "backend":app.state.store_backend}
+        except Exception:
+            raise HTTPException(503, "Configuration unavailable") from None
+
+    @app.post('/api/admin/profile', dependencies=[Depends(auth)])
+    async def admin_save_profile(update: ProfileUpdate):
+        if contains_secret(update.system_prompt):
+            raise HTTPException(422, "Do not store credentials in prompts")
+        if gate.locked():
+            raise HTTPException(409, "Finish or stop the active chat first")
+        async with gate:
+            try:
+                return app.state.admin.update_profile(update)
+            except Conflict as exc:
+                raise HTTPException(409, str(exc)) from None
+            except Exception:
+                raise HTTPException(503, "Configuration update unavailable") from None
+
+    @app.get('/api/admin/events', dependencies=[Depends(auth)])
+    async def admin_events(offset: int = Query(0, ge=0, le=1000),
+                           limit: int = Query(50, ge=1, le=100)):
+        try:
+            return {**app.state.admin.events(offset, limit), "backend":app.state.store_backend}
+        except Exception:
+            raise HTTPException(503, "Event database unavailable") from None
+
+    @app.post('/api/admin/events/delete', dependencies=[Depends(auth)])
+    async def admin_delete_events(request: DeleteEvents):
+        if gate.locked():
+            raise HTTPException(409, "Finish or stop the active chat first")
+        async with gate:
+            try:
+                count = app.state.admin.delete_events(request)
+                return {"deleted":count}
+            except Conflict as exc:
+                raise HTTPException(409, str(exc)) from None
+            except Exception:
+                raise HTTPException(503, "Event deletion unavailable") from None
 
     @app.get('/api/tools',dependencies=[Depends(auth)])
     def tools():
@@ -157,6 +215,8 @@ def create_app(token=None, endpoint=None, model=None, transport=None, event_db=N
     async def chat(turn:Turn):
         if not model:
             raise HTTPException(503,'No operator-configured model')
+        if contains_secret(turn.session_instructions):
+            raise HTTPException(422,'Do not put credentials in instructions')
         if set(turn.enabled_tools)-REGISTRY.keys():
             raise HTTPException(422,'Unknown tool')
         if gate.locked():
@@ -185,12 +245,28 @@ def create_app(token=None, endpoint=None, model=None, transport=None, event_db=N
                     yield 'data: '+json.dumps({'type':'error','text':'Conversation expired; start a new chat'})+'\n\n'
                     return
                 conversations.open(conversation_id,legacy)
-                previous, previous_count = conversations.context(conversation_id,user_message)
+                try:
+                    profile = app.state.admin.profile()
+                except Exception:
+                    yield 'data: '+json.dumps({'type':'error','text':'Configuration unavailable'})+'\n\n'
+                    return
+                window = turn.context_window if turn.context_window is not None else profile['context_window']
+                output_limit = turn.max_output_tokens if turn.max_output_tokens is not None else profile['max_output_tokens']
+                if window-output_limit < 512:
+                    yield 'data: '+json.dumps({'type':'error','text':'Context budget must reserve at least 512 input tokens'})+'\n\n'
+                    return
+                system = profile['system_prompt']
+                if turn.session_instructions:
+                    system += '\n\nSession instructions:\n'+turn.session_instructions
+                system += '\n'+operations
+                previous_groups = conversations.context_groups(conversation_id,user_message)
+                previous = [m for group in previous_groups for m in group]
+                previous_count = len(previous_groups)
                 sim = app.state.simulator
-                t = {'id':trace_id,'started_at':now(),'state':'running','steps':[],'model':model,'capture':turn.capture,'retention_minutes':30,'fault':sim.fault,'conversation_id':conversation_id,'context_turns':previous_count}
+                t = {'id':trace_id,'started_at':now(),'state':'running','steps':[],'model':model,'capture':turn.capture,'retention_minutes':30,'fault':sim.fault,'conversation_id':conversation_id,'context_turns':previous_count,'context_window':window,'profile_revision':profile['revision'],'max_output_tokens':output_limit}
                 traces[trace_id]=t
                 start=perf_counter()
-                messages=[{'role':'system','content':identity+'\n'+operations},*previous,user_message]
+                messages=[{'role':'system','content':system},*previous,user_message]
                 turn_start = len(messages)-1
                 seen=set()
                 previous_ids={c['id'] for m in previous for c in m.get('tool_calls',[])}
@@ -211,9 +287,21 @@ def create_app(token=None, endpoint=None, model=None, transport=None, event_db=N
                             step.update(first_output_ms=None,first_content_ms=None,usage={},timings={})
                             yield event({'type':'step','index':index})
                             payload={'model':model,'messages':messages,'stream':True,'n':1,
-                                     'temperature':0.7,'max_tokens':2048}
+                                     'temperature':0.7,'max_tokens':output_limit}
                             if turn.enabled_tools:
                                 payload.update(tools=[REGISTRY[n].definition(n) for n in sorted(set(turn.enabled_tools))],tool_choice='auto')
+                            # Evict complete historical exchanges, never a partial tool pair or current turn.
+                            estimate = estimated_input_tokens(payload)
+                            while previous_groups and estimate+output_limit > window:
+                                size = len(previous_groups.pop(0))
+                                del messages[1:1+size]
+                                turn_start -= size
+                                estimate = estimated_input_tokens(payload)
+                            step.update(estimated_input_tokens=estimate, context_window=window,
+                                        max_output_tokens=output_limit, context_turns=len(previous_groups))
+                            t['context_turns'] = len(previous_groups)
+                            if estimate+output_limit > window:
+                                raise ProviderError('Estimated context budget exceeded; shorten instructions or message, reduce output reserve, or increase context')
                             if encoded_size(payload) > 192000:
                                 raise ProviderError('Inference request exceeds byte limit')
                             if turn.capture:

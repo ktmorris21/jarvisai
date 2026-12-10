@@ -41,11 +41,15 @@ class Conversations:
         self.sessions.move_to_end(sid)
         self.sessions[sid]["touched"] = monotonic()
 
-    def context(self, sid, user):
+    def context_groups(self, sid, user):
         turns = list(self.sessions[sid]["turns"])
         # Trim whole exchanges only, preserving all native tool-call/result pairs.
         while turns and encoded_size([m for t in turns for m in t]+[user]) > MAX_BYTES:
             turns.pop(0)
+        return turns
+
+    def context(self, sid, user):
+        turns = self.context_groups(sid, user)
         return [m for t in turns for m in t], len(turns)
 
     def complete(self, sid, messages):

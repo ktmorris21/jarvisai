@@ -62,6 +62,10 @@ class Simulator:
     def last_command(self):
         return self.current['command_id']
 
+    @property
+    def last_command_retained(self):
+        return self.store.get(self.last_command) is not None
+
     def apply_fault(self, fault):
         # The operator changes the fixture. Repeated chat turns do not create probes.
         if self.current is not None and self.fault == fault:
@@ -79,7 +83,7 @@ class Simulator:
     def execute(self, name, args):
         if name == 'get_robot_status':
             return {'mode':'simulation', 'armed':False, 'physical_connection':False,
-                    'last_command_id':self.last_command, 'fault':self.fault}
+                    'last_command_id':self.last_command, 'last_command_retained':self.last_command_retained, 'fault':self.fault}
         if name == 'get_harness_status':
             return {'status':'running', 'body':'simulated', 'fault':self.fault}
         if name == 'get_recent_events':
@@ -90,10 +94,11 @@ class Simulator:
             if args.sensor == 'camera' and self.fault != 'none':
                 return {'sensor':args.sensor, 'status':'unknown' if self.fault == 'malformed' else 'unavailable',
                         'fresh':False, 'age_seconds':None, 'last_command_id':self.last_command,
-                        'reason_code':self.current['reason_code'], 'probe_timestamp':self.current['timestamp']}
+                        'reason_code':self.current['reason_code'], 'probe_timestamp':self.current['timestamp'],
+                        'last_command_retained':self.last_command_retained}
             return {'sensor':args.sensor, 'status':'ok', 'fresh':True,
                     'age_seconds':0, 'simulated':True, 'observation_timestamp':now(),
-                    **({'last_command_id':self.last_command, 'probe_timestamp':self.current['timestamp']} if args.sensor == 'camera' else {})}
+                    **({'last_command_id':self.last_command, 'probe_timestamp':self.current['timestamp'], 'last_command_retained':self.last_command_retained} if args.sensor == 'camera' else {})}
         raise ValueError('Unregistered tool')
 
 
