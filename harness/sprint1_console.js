@@ -1,6 +1,6 @@
 'use strict';
 const el=id=>document.getElementById(id);
-let active=null, traceId=null, history=[];
+let active=null, traceId=null, conversationHistory=[];
 const headers=()=>({Authorization:'Bearer '+el('token').value,'Content-Type':'application/json'});
 async function api(path,method='GET'){
   const r=await fetch(path,{method,headers:headers()});if(!r.ok)throw Error('HTTP '+r.status);return r.json();
@@ -8,7 +8,7 @@ async function api(path,method='GET'){
 function node(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;}
 const json=v=>JSON.stringify(v,null,2);
 function detail(title,value){const d=node('details');d.append(node('summary',title),node('pre',json(value)));return d;}
-function updateContext(){el('context').textContent='Context: '+history.length+' prior turns · browser memory only';}
+function updateContext(){el('context').textContent='Context: '+conversationHistory.length+' prior turns · browser memory only';}
 function addTurn(role){const t=node('article',undefined,'turn '+role);t.append(node('div',role==='user'?'Operator':'Jarvis','speaker'));el('transcript').append(t);return t;}
 function scroll(){el('transcript').scrollTop=el('transcript').scrollHeight;}
 function inline(target,text){
@@ -49,15 +49,15 @@ function renderTrace(t){
 async function inspect(id){if(!id)return;traceId=id;try{renderTrace(await api('/api/traces/'+id));}catch(e){el('trace').textContent=e.message;}}
 el('status').onclick=async()=>{try{el('health').textContent=json(await api('/api/status'));const tools=await api('/api/tools');el('tools').replaceChildren();
   for(const t of tools){const label=node('label',undefined,'check'),cb=node('input');cb.type='checkbox';cb.value=t.function.name;cb.checked=true;label.append(cb,document.createTextNode(t.function.name));el('tools').append(label);}await refreshRuns();}catch(e){el('health').textContent=e.message;}};
-el('new').onclick=()=>{if(active)return;history=[];el('transcript').replaceChildren(node('p','New chat. Prior traces remain available until cleared.','muted'));updateContext();};
+el('new').onclick=()=>{if(active)return;conversationHistory=[];el('transcript').replaceChildren(node('p','New chat. Prior traces remain available until cleared.','muted'));updateContext();};
 el('composer').onsubmit=async e=>{
   e.preventDefault();if(active)return;const message=el('message').value.trim();if(!message)return;
   const encoder=new TextEncoder(),size=s=>encoder.encode(s).length;
   if(size(message)>48000){el('progress').textContent='Message too large';return;}
-  let prior=history.slice(-8);while(prior.length&&size(message)+prior.reduce((n,h)=>n+size(h.user)+size(h.assistant),0)>48000)prior.shift();
+  let prior=conversationHistory.slice(-8);while(prior.length&&size(message)+prior.reduce((n,h)=>n+size(h.user)+size(h.assistant),0)>48000)prior.shift();
   const controller=new AbortController();active=controller;traceId=null;el('send').disabled=true;el('new').disabled=true;el('stop').disabled=false;el('message').value='';el('progress').textContent='Running';
   addTurn('user').append(node('p',message));const assistant=addTurn('assistant');let answer=null,partial='',finalAnswer=null,terminal=false;
-  try{const r=await fetch('/api/chat',{method:'POST',headers:headers(),signal:controller.signal,body:JSON.stringify({message,history:prior,capture:el('capture').checked,fault:el('fault').value,enabled_tools:[...el('tools').querySelectorAll('input:checked')].map(x=>x.value)})});
+  try{const r=await fetch('/api/chat',{method:'POST',headers:headers(),signal:controller.signal,body:JSON.stringify({message,conversationHistory:prior,capture:el('capture').checked,fault:el('fault').value,enabled_tools:[...el('tools').querySelectorAll('input:checked')].map(x=>x.value)})});
     if(!r.ok)throw Error('HTTP '+r.status);traceId=r.headers.get('X-Jarvis-Trace-ID');
     const reader=r.body.getReader(),decoder=new TextDecoder();let buffer='';
     while(true){const {done,value}=await reader.read();if(done)break;buffer+=decoder.decode(value,{stream:true});let i;
@@ -71,8 +71,8 @@ el('composer').onsubmit=async e=>{
     }
     if(!terminal)throw Error('Stream interrupted before completion');
     if(typeof finalAnswer==='string'&&finalAnswer.length>0){
-      if(finalAnswer.length<=16000){history=[...prior,{user:message,assistant:finalAnswer}].slice(-8);updateContext();}
-      else{history=[];updateContext();el('progress').textContent='Completed; answer exceeded history budget, context reset';}
+      if(finalAnswer.length<=16000){conversationHistory=[...prior,{user:message,assistant:finalAnswer}].slice(-8);updateContext();}
+      else{conversationHistory=[];updateContext();el('progress').textContent='Completed; answer exceeded history budget, context reset';}
     }
   }catch(err){assistant.append(node('p',err.name==='AbortError'?'Stopped by operator':err.message,'err'));el('progress').textContent='Interrupted';}
   finally{active=null;el('send').disabled=false;el('new').disabled=false;el('stop').disabled=true;scroll();try{await refreshRuns();await inspect(traceId);}catch(err){el('trace').textContent=err.message;}}
